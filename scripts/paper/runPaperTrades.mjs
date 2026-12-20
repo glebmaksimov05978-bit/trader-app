@@ -456,12 +456,12 @@ async function saveRobotCheck(db, item, text, opened) {
       robotCheck: { at: new Date().toISOString(), text: String(text).slice(0, 700), opened },
     }, { lastUpdateTime: item.revision });
   } catch (e) {
-    process.exitCode = 1;
-    console.error('Не удалось записать результат радара');
+    throw new Error('Не удалось записать результат радара');
   }
 }
 
 async function main() {
+  const stats = { accounts: 0, items: 0, checked: 0, signals: 0, errors: 0 };
   if (!FORCE && !anyMarketOpen()) {
     console.log('Все рынки закрыты — искать входы незачем.');
     return;
@@ -474,9 +474,11 @@ async function main() {
     const profile = (await db.collection('users').doc(uid).get()).data();
     if (!profile || profile.paperAutomation === false) continue;
     candleCache.clear();
+    stats.accounts++;
 
     const radarSnap = await db.collection('radarItems').where('uid', '==', uid).get();
     const items = radarSnap.docs.map((d) => ({ ...d.data(), id: d.id, revision: d.updateTime }));
+    stats.items += items.length;
     if (!items.length) { console.log(`[${uid}] радар пуст`); continue; }
 
     // Уже открытые бумажные — чтобы не заводить вторую по тому же тикеру.
@@ -513,7 +515,9 @@ async function main() {
         const label = multi && strategy ? `«${strategy.name || 'без названия'}»: ` : '';
         try {
           const res = await checkItem({ db, uid, profile, item, openTickers, getAllTrades, strategy, multi });
+          stats.checked++;
           if (res.opened) {
+            stats.signals++;
             const o = res.opened;
             anyOpened = true;
             openTickers.add(o.ticker);
@@ -532,14 +536,20 @@ async function main() {
           }
         } catch (e) {
           process.exitCode = 1;
+          stats.errors++;
           console.error('Ошибка радара', issue(e));
           verdicts.push(label + 'ошибка проверки — ' + issue(e));
         }
       }
-      await saveRobotCheck(db, item, verdicts.join(' · '), anyOpened);
+      try { await saveRobotCheck(db, item, verdicts.join(' · '), anyOpened); }
+      catch { process.exitCode = 1; stats.errors++; }
     }
-    } catch { process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
+    } catch { stats.errors++; process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
   }
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+    '### Радар' + (DRY ? ' (без записи)' : '') + '\n' +
+    'Кабинетов ' + stats.accounts + ' · записей ' + stats.items + ' · проверок ' + stats.checked +
+    ' · входов ' + stats.signals + ' · ошибок ' + stats.errors + '\n');
 }
 
 export { roll, initFirebase, checkItem, strategiesFor, timeframeFor, fetchDailyCandles, TIMEFRAMES, shouldWatchNow, loadSpecs };

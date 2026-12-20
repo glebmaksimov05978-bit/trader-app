@@ -365,6 +365,7 @@ async function manageTrade({ db, uid, profile, trade }) {
 }
 
 async function main() {
+  const stats = { open: 0, updated: 0, errors: 0 };
   const db = initFirebase();
   const uids = await paperAccounts(db);
 
@@ -378,22 +379,28 @@ async function main() {
       .get();
     console.log(`[${uid}] бумажных в работе: ${snap.size}`);
 
+    stats.open += snap.size;
     for (const doc of snap.docs) {
       const trade = { ...doc.data(), id: doc.id, revision: doc.updateTime };
       try {
         const res = await manageTrade({ db, uid, profile, trade });
         if (res.events?.length) {
+          stats.updated++;
           console.log(`[${uid}] ${trade.ticker}: ${res.events.join('; ')}${res.dry ? ' [сухой прогон]' : ''}`);
         } else {
           console.log(`[${uid}] ${trade.ticker}: ${res.skipped}`);
         }
       } catch (e) {
         process.exitCode = 1;
+        stats.errors++;
         console.error('Ошибка сопровождения', issue(e));
       }
     }
-    } catch { process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
+    } catch { stats.errors++; process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
   }
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+    '### Сопровождение' + (DRY ? ' (без записи)' : '') + '\n' +
+    'Открытых ' + stats.open + ' · изменений ' + stats.updated + ' · ошибок ' + stats.errors + '\n');
 }
 
 export { strategyForTrade, commissionRateFor, DEFAULT_TARIFF, expiryOfContract };

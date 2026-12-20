@@ -318,5 +318,3 @@ jobs:
           else
             node --import ./scripts/lib/moexTls.mjs scripts/paper/syncActions.mjs > /dev/null 2>&1
           fi
-
-
