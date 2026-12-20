@@ -10,7 +10,7 @@ import {
   BarChart, Bar, Cell
 } from 'recharts';
 import { formatNumber } from '../../utils/calculator';
-import { formatCurrency, formatPercent, tradesWord } from '../../utils/money';
+import { formatCurrency, tradesWord } from '../../utils/money';
 
 import Icon from '../shared/Icon';
 const INSTRUMENT_LABELS = { stock: 'Акции', future: 'Фьючерсы', currency: 'Валюта' };

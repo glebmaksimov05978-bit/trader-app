@@ -91,7 +91,7 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
       getCachedLogos(keys).then(setLogos);
     }).catch(() => setListError('Не удалось загрузить список радара.'));
   };
-  useEffect(load, [user]);
+  useEffect(load, [user, onItems]);
   useEffect(() => {
     if (checkedItems) {
       setListError('');

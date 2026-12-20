@@ -300,7 +300,7 @@ export default function Cockpit() {
 
   useEffect(() => {
     writeCkView(user?.uid, { previewTicker: previewTicker || null, previewType: previewTicker ? previewType : null, activeId: previewTicker ? null : activeId, scopeId, taOpen, strategyId });
-  }, [previewTicker, previewType, activeId, scopeId, taOpen, strategyId]);
+  }, [user?.uid, previewTicker, previewType, activeId, scopeId, taOpen, strategyId]);
 
   // Запомненный режим мог относиться к стратегии, которую потом удалили, — тогда возвращаемся в общий обзор.
   useEffect(() => {
@@ -648,7 +648,6 @@ export default function Cockpit() {
   // --- деньги: те же поля, что использует Журнал ---
   const money = useMemo(() => {
     if (!state?.actual || !trade || !candles?.length) return null;
-    const a = state.actual;
     const price = candles[candles.length - 1].close;
     const volume = parseFloat(trade.volume) || 1;
     const lot = parseFloat(trade.lot) || 1;
