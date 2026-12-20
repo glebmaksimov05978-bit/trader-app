@@ -38,7 +38,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: traderpro-robots
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.paper_dry == true && 'traderpro-validation' || 'traderpro-robots' }}
   cancel-in-progress: false
 
 jobs:
@@ -355,6 +355,11 @@ jobs:
           const db=admin.firestore();
           const docs=(await db.collection('paperTrades').where('uid','==',ids[0]).get()).docs;
           const radar=await db.collection('radarItems').where('uid','==',ids[0]).get();
+          const snapshot=(await db.collection('futuresMargin').doc(ids[0]).get()).data() || {};
+          const records=Object.values(snapshot.items || {});
+          console.log('RECOVERY',JSON.stringify({marginAgeDays:Math.floor((Date.now()-Date.parse(snapshot.at))/86400000),
+            stored:records.length, viaBroker:records.filter(r=>r.src==='tbank').length,
+            previous:records.filter(r=>r.prevBuy!=null).length, historical:records.filter(r=>r.history).length}));
           const restored=docs.filter(d=>d.data().recoveryId);
           const invalid=restored.filter(d=>{
             const t=d.data();
