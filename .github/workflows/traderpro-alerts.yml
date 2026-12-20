@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       paper_dry:
-        description: 'Бумажные сделки: только показать, что открылось бы, не записывать'
+        description: 'Проверить биржу, тесты и целостность бумажного журнала без записи'
         type: boolean
         default: true
 
@@ -43,6 +43,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'workflow_dispatch' || inputs.paper_dry != true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -322,3 +323,45 @@ jobs:
           else
             node --import ./scripts/lib/moexTls.mjs scripts/paper/syncActions.mjs > /dev/null 2>&1
           fi
+
+  preview:
+    if: github.event_name == 'workflow_dispatch' && inputs.paper_dry == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs ||
+            node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/runner" --ignore-scripts --no-audit --no-fund firebase-admin@12.7.0
+          ln -s "$RUNNER_TEMP/runner/node_modules" node_modules
+          node --test scripts/paper/replay.test.mjs
+      - name: Сверка состояния бумажного журнала без записи
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
+        run: |
+          node --input-type=module - 2>/dev/null <<'NODE'
+          import admin from 'firebase-admin';
+          const ids=(process.env.ALERT_UIDS || '').split(',').map(s=>s.trim()).filter(Boolean);
+          if(ids.length!==1) throw Error('owner');
+          admin.initializeApp({credential:admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))});
+          const db=admin.firestore();
+          const docs=(await db.collection('paperTrades').where('uid','==',ids[0]).get()).docs;
+          const radar=await db.collection('radarItems').where('uid','==',ids[0]).get();
+          const restored=docs.filter(d=>d.data().recoveryId);
+          const invalid=restored.filter(d=>{
+            const t=d.data();
+            const closed=(t.legs||[]).filter(l=>l.type==='close').reduce((n,l)=>n+Number(l.quantity),0);
+            return closed+Number(t.remainingVolume)!==Number(t.volume);
+          });
+          console.log('RECOVERY',JSON.stringify({total:docs.length,open:docs.filter(d=>['open','partial'].includes(d.data().status)).length,
+            restored:restored.length,invalid:invalid.length,radar:radar.size}));
+          if(invalid.length)process.exitCode=1;
+          NODE
