@@ -83,7 +83,7 @@ const latestTrades = async at => {
   if (!journal) journal=(await collect('trades')).map(d=>d.data());
   return journal.filter(t=>time(t.closedAt||t.closeDate)<at);
 };
-const specsAt = (ticker,type,at) => memo('spec:'+ticker+':'+at,async()=>{
+const baseSpecsAt = (ticker,type,at) => memo('spec:'+ticker+':'+at,async()=>{
   const past = paper.map(d=>d.data()).filter(t=>t.ticker===ticker && time(t.openedAt)<=at && t.lot>0)
     .sort((a,b)=>time(b.openedAt)-time(a.openedAt))[0];
   if (past && (type!=='future' || (past.minStep>0 && past.minStepAmount>0 && past.marginPerContract>0))) {
@@ -109,6 +109,16 @@ const specsAt = (ticker,type,at) => memo('spec:'+ticker+':'+at,async()=>{
   if (specs.approx || (type==='future' && !specs.initialMargin)) {stats[type==='future'?'futureNoSpec':'stockNoSpec']=(stats[type==='future'?'futureNoSpec':'stockNoSpec']||0)+1;throw Error('specs');}
   return { ...specs, approx:type==='future' };
 });
+const specsAt = async (ticker,type,at) => {
+  const base = await baseSpecsAt(ticker,type,at);
+  if (type !== 'future') return base;
+  const entry = Object.entries(savedMargin.items || {}).find(([k])=>k.toUpperCase()===ticker.toUpperCase())?.[1];
+  if (entry?.src==='tbank' && entry.buy>0 && entry.sell>0 && time(savedMargin.at)<=at) {
+    return {...base, initialMarginBuy:entry.buy, initialMarginSell:entry.sell,
+      marginSource:'tbank_last_known', approx:true, asOf:savedMargin.at};
+  }
+  return {...base, marginSource:base.marginSource==='replay_estimate'?'replay_estimate':'estimated_same_contract', approx:true};
+};
 const events=[];
 for (const doc of radar) {
   const item = {...doc.data(), id:doc.id};
@@ -173,12 +183,14 @@ for (const {at,tf,rows,index,contract,item,strategy,multi,root,type,ticker} of e
     const patch={...next,...await resolveTrade(next), reconstructionBasis:'historical_bars_current_profile', sizingApprox:next.instrumentType==='future'||next.sizingApprox};
     if (next.instrumentType==='future') {
       stats.futureEntries=(stats.futureEntries||0)+1;
-      const snapshot=savedMargin.items?.[ticker];
-      if (snapshot?.src==='tbank' && time(savedMargin.at)<=at && at-time(savedMargin.at)<DAY) stats.matched=(stats.matched||0)+1;
       const specs = await specsAt(ticker,type,at);
+      if (specs.asOf) {
+        stats.matched=(stats.matched||0)+1;
+        patch.marginSnapshot={at:specs.asOf,source:'tbank_last_known',buy:specs.initialMarginBuy,sell:specs.initialMarginSell};
+      }
       const volumeAt = async margin => (await checkItem({uid,profile,item,strategy,multi,openTickers:new Set(),getAllTrades:()=>latestTrades(at),
-         replay:{candles,guard:{ok:true,ticker,rootTicker:root?item.ticker:null},specs:async()=>({...specs,initialMargin:margin})}})).opened?.volume;
-      if (await volumeAt(1) === next.volume && await volumeAt(specs.initialMargin*2) === next.volume) stats.stable=(stats.stable||0)+1;
+         replay:{candles,guard:{ok:true,ticker,rootTicker:root?item.ticker:null},specs:async()=>({...specs,initialMargin:margin,initialMarginBuy:margin,initialMarginSell:margin})}})).opened?.volume;
+      if (await volumeAt(1) === next.volume && await volumeAt(next.marginPerContract*2) === next.volume) stats.stable=(stats.stable||0)+1;
     }
     if (next.marginSource==='replay_estimate') stats.rolledEstimates=(stats.rolledEstimates||0)+1;
     if (trades.some(t=>t.ticker===ticker && (!multi || t.entryStrategyId===strategy.id) &&
@@ -189,6 +201,7 @@ for (const {at,tf,rows,index,contract,item,strategy,multi,root,type,ticker} of e
     if (patch.status==='closed') stats.addedClosed++;
   } catch (e) { fail(e); }
 }
+stats.oldPartial=changes.filter(c=>c.original && c.patch.status==='partial').length;
 stats.closedBefore=paper.filter(d=>d.data().status==='closed').length;
 stats.planned=changes.length;
 const summary = changes.map(({original,patch})=>[original?.id||null,patch]);
