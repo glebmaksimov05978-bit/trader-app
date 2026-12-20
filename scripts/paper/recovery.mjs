@@ -82,11 +82,26 @@ const specsAt = (ticker,type,at) => memo('spec:'+ticker+':'+at,async()=>{
     .sort((a,b)=>time(b.openedAt)-time(a.openedAt))[0];
   if (past && (type!=='future' || (past.minStep>0 && past.minStepAmount>0 && past.marginPerContract>0))) {
     return { lot:past.lot, minStep:past.minStep||1, minStepAmount:past.minStepAmount||0,
-      initialMargin:past.marginPerContract||0, marginSource:past.marginSource||'none', approx:true };
+      initialMargin:past.marginPerContract||0, marginSource:past.marginSource||'none', approx:type==='future' };
   }
-  const specs = await memo('card:'+ticker,()=>loadSpecs(ticker,type,false));
-  if (specs.approx || (type==='future' && !specs.initialMargin)) throw Error('specs');
-  return { ...specs, approx:true };
+  let specs = await memo('card:'+ticker,()=>loadSpecs(ticker,type,false));
+  if (type==='future' && specs.approx && await expiry(ticker,type) <= end) {
+    // The old series is no longer listed. Resolve a matching series by ASSETCODE
+    // using the same fallback as futuresSpecs. Never represent this as observed historical margin.
+    const candidates = await memo('cards',async()=>{
+      const res = await fetch('https://iss.moex.com/iss/engines/futures/markets/forts/securities.json?iss.meta=off&iss.only=securities&securities.columns=SECID,ASSETCODE,LASTTRADEDATE,MINSTEP,STEPPRICE,INITIALMARGIN');
+      return (await res.json()).securities.data;
+    });
+    const asset=await memo('asset:'+ticker,async()=>{
+      const res=await fetch('https://iss.moex.com/iss/securities/'+encodeURIComponent(ticker)+'.json?iss.meta=off');
+      return (await res.json()).description.data.find(r=>r[0]==='ASSETCODE')?.[2];
+    });
+    const row=candidates.filter(r=>asset && r[1]===asset && r[3]>0 && r[4]>0 && r[5]>0 && r[0].slice(0,-2)===ticker.slice(0,-2))
+      .sort((a,b)=>a[2].localeCompare(b[2]))[0];
+    if (row) return {lot:1,minStep:row[3],minStepAmount:row[4],initialMargin:row[5],marginSource:'replay_estimate', approx:true};
+  }
+  if (specs.approx || (type==='future' && !specs.initialMargin)) {stats[type==='future'?'futureNoSpec':'stockNoSpec']=(stats[type==='future'?'futureNoSpec':'stockNoSpec']||0)+1;throw Error('specs');}
+  return { ...specs, approx:type==='future' };
 });
 const events=[];
 for (const doc of radar) {
@@ -149,7 +164,9 @@ for (const {at,tf,rows,index,contract,item,strategy,multi,root,type,ticker} of e
     stats.checked++;
     if (!result.opened) continue;
     const next=result.opened;
-    const patch={...next,...await resolveTrade(next)};
+    const patch={...next,...await resolveTrade(next), reconstructionBasis:'historical_bars_current_profile', sizingApprox:next.instrumentType==='future'||next.sizingApprox};
+    if (next.instrumentType==='future') stats.futureEntries=(stats.futureEntries||0)+1;
+    if (next.marginSource==='replay_estimate') stats.rolledEstimates=(stats.rolledEstimates||0)+1;
     if (trades.some(t=>t.ticker===ticker && (!multi || t.entryStrategyId===strategy.id) &&
       time(t.openedAt)>at && time(t.openedAt)<=time(patch.closedAt||end))) throw Error('balance');
     changes.push({patch});
@@ -158,16 +175,24 @@ for (const {at,tf,rows,index,contract,item,strategy,multi,root,type,ticker} of e
     if (patch.status==='closed') stats.addedClosed++;
   } catch (e) { fail(e); }
 }
+stats.closedBefore=paper.filter(d=>d.data().status==='closed').length;
+stats.planned=changes.length;
 const summary = changes.map(({original,patch})=>[original?.id||null,patch]);
 const digest = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
 stats.saved=0;
 if (process.env.APPROVED_PLAN) {
-  if (stats.errors || digest!==process.env.APPROVED_PLAN) throw Error('different or incomplete plan');
+  if (stats.errors || digest!==process.env.APPROVED_PLAN) {
+    console.log('RECOVERY',JSON.stringify({...stats,digest,changed:1}));
+    throw Error('different or incomplete plan');
+  }
   await savePlan(db,uid,changes,version,[profileDoc,...radar,...paper],admin.firestore.FieldValue.serverTimestamp());
   stats.saved=changes.length;
   const after = await collect('paperTrades');
+  stats.openAfter=after.filter(d=>['open','partial'].includes(d.data().status)).length;
+  stats.closedAfter=after.filter(d=>d.data().status==='closed').length;
+  stats.backup=(await db.collection('users').doc(uid).collection('paperRecovery').doc(version).collection('records').get()).size;
   stats.verified=after.filter(d=>d.data().recoveryId===version).length;
-  if (stats.verified!==stats.saved) throw Error('verify');
+  if (stats.backup!==stats.saved || stats.verified!==stats.saved) throw Error('verify');
 }
 console.log('RECOVERY',JSON.stringify({...stats,digest}));
 if (stats.errors) process.exitCode=1;
