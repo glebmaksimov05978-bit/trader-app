@@ -26,6 +26,6 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
         run: |
-          node --import ./scripts/lib/moexTls.mjs scripts/paper/recovery.mjs 2>/dev/null | grep -E '^RECOVERY \{[a-zA-Z0-9":,{}_-]+\}
+          node --import ./scripts/lib/moexTls.mjs scripts/paper/recovery.mjs 2>/dev/null | grep -E '^RECOVERY \{[a-zA-Z0-9":,{}_-]+\}        shell: bash
 
         shell: bash
