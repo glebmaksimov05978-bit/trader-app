@@ -1,10 +1,10 @@
-name: Проверка восстановления бумажных сделок
+name: Проверка связи с Мосбиржей
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: traderpro-robots
+  group: moex-public-test
   cancel-in-progress: false
 jobs:
   preview:
@@ -18,11 +18,3 @@ jobs:
         with:
           node-version: '22'
       - run: node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs
-      - run: |
-          npm install --prefix "$RUNNER_TEMP/runner" --ignore-scripts --no-audit --no-fund firebase-admin@12.7.0
-          ln -s "$RUNNER_TEMP/runner/node_modules" node_modules
-      - name: Сводка без персональных данных
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
-        run: node --import ./scripts/lib/moexTls.mjs scripts/paper/recovery.mjs
