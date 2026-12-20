@@ -185,6 +185,16 @@ if (process.env.APPROVED_PLAN) {
     console.log('RECOVERY',JSON.stringify({...stats,digest,changed:1}));
     throw Error('different or incomplete plan');
   }
+  for (const {original,patch} of changes) {
+    const t={...original?.data(),...patch};
+    if (!(Number(t.entryPrice)>0 && Number(t.volume)>0 && Number(t.remainingVolume)>=0)
+        || !['open','closed','partial'].includes(t.status)
+        || !Number.isFinite(time(t.openedAt)) || time(t.openedAt)>end
+        || (!original && time(t.openedAt)<start) || (original && !['open','partial'].includes(original.data().status))) throw Error('bounds');
+    const before=original?.data().legs || [];
+    if (!before.every((leg,i)=>JSON.stringify(leg)===JSON.stringify(t.legs[i]))) throw Error('history');
+    if ((t.legs||[]).filter(l=>l.type==='close').reduce((n,l)=>n+Number(l.quantity),0)+Number(t.remainingVolume)!==Number(t.volume)) throw Error('volume');
+  }
   await savePlan(db,uid,changes,version,[profileDoc,...radar,...paper],admin.firestore.FieldValue.serverTimestamp());
   stats.saved=changes.length;
   const after = await collect('paperTrades');
@@ -192,7 +202,8 @@ if (process.env.APPROVED_PLAN) {
   stats.closedAfter=after.filter(d=>d.data().status==='closed').length;
   stats.backup=(await db.collection('users').doc(uid).collection('paperRecovery').doc(version).collection('records').get()).size;
   stats.verified=after.filter(d=>d.data().recoveryId===version).length;
-  if (stats.backup!==stats.saved || stats.verified!==stats.saved) throw Error('verify');
+  stats.unchangedClosed=paper.filter(d=>d.data().status==='closed' && after.some(t=>t.id===d.id && t.updateTime.isEqual(d.updateTime))).length;
+  if (stats.unchangedClosed!==stats.closedBefore || stats.backup!==stats.saved || stats.verified!==stats.saved) throw Error('verify');
 }
 console.log('RECOVERY',JSON.stringify({...stats,digest}));
 if (stats.errors) process.exitCode=1;

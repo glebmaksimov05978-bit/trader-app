@@ -1,6 +1,12 @@
 name: Проверка восстановления бумажных сделок
 on:
   workflow_dispatch:
+    inputs:
+      plan:
+        description: 'Контрольная сумма проверенного плана. Оставить пустой для просмотра.'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -25,6 +31,7 @@ jobs:
       - name: Сводка без персональных данных
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APPROVED_PLAN: ${{ inputs.plan }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
         run: |
           node --import ./scripts/lib/moexTls.mjs scripts/paper/recovery.mjs 2>/dev/null | grep -E '^RECOVERY \{[a-zA-Z0-9":,{}_-]+\}$'
