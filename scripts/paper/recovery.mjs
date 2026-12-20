@@ -13,10 +13,10 @@ const tally=(list,fn)=>list.reduce((o,row)=>{ const k=fn(row);o[k]=(o[k]||0)+1; 
 const kind=v=>['stock','future','currency'].includes(v)?v:'other';
 const tf=v=>['M5','M10','M15','H1','D1'].includes(v)?v:'other';
 const since=Date.parse('2026-11-23T18:45:00Z');
-const stats={open:tally(open,t=>kind(t.instrumentType)+':'+tf(t.entryTimeframe)),partial:open.filter(t=>t.status==='partial').length,
+const stats={open:open.length,partial:open.filter(t=>t.status==='partial').length,
 oldestDays:Math.round((Date.now()-Math.min(...open.map(t=>Date.parse(t.openedAt))))/86400000),
 newEntries:paper.filter(t=>Date.parse(t.openedAt)>=since).length,exits:paper.filter(t=>Date.parse(t.closedAt)>=since).length,
-radar:tally(radar,t=>kind(t.instrumentType)),added:radar.filter(t=>t.createdAt?.toMillis?.()>=since).length,
+radar:radar.length,added:radar.filter(t=>t.createdAt?.toMillis?.()>=since).length,
+openPeriods:tally(open,t=>tf(t.entryTimeframe)),types:tally(radar,t=>kind(t.instrumentType)),openTypes:tally(open,t=>kind(t.instrumentType)),
 periods:tally(radar,t=>tf(profile.strategies?.find(s=>s.id===(t.strategyId||profile.activeStrategyId))?.timeframe||t.timeframe||profile.preferredTimeframe||'D1'))};
 console.log('RECOVERY',JSON.stringify(stats));
-fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, JSON.stringify(stats));
