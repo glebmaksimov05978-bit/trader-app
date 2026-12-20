@@ -27,6 +27,8 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import admin from 'firebase-admin';
+import { legacyOwner, paperAccounts, personalFeed, issue, assertFresh } from '../lib/robotAccounts.mjs';
+import { paperId } from '../lib/paperId.mjs';
 import { failWith } from '../lib/quota.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,7 +47,7 @@ function esmify(src, extra = []) {
   fs.writeFileSync(out, t, 'utf8');
   return pathToFileURL(out).href;
 }
-fs.writeFileSync(path.join(tmp, 'tinkoff.js'), 'export class TinkoffAPI {}\nexport function moneyToFloat(){return 0;}\n');
+esmify(path.join(repoRoot, 'src/services/tinkoff.js'));
 for (const f of ['indicators', 'candlestickPatterns', 'patterns', 'marketContext', 'strategy', 'exitRules', 'commission', 'portfolio']) {
   esmify(path.join(repoRoot, `src/services/analytics/${f}.js`));
 }
@@ -73,7 +75,8 @@ const { computeBaskets, capitalForStrategy } = await import(portfolioUrl);
 const { fetchDailyCandles, TIMEFRAMES, DEFAULT_TIMEFRAME } = await import(candlesUrl);
 const { shouldWatchNow, marketPhase, anyMarketOpen } = await import(scheduleUrl);
 const { fetchActiveFutureCard, fetchStockLot } = await import(specsUrl);
-const { entryGuard, DEFAULT_MIN_DAYS_TO_EXPIRY } = await import(rollUrl);
+const roll = await import(rollUrl);
+const { entryGuard, DEFAULT_MIN_DAYS_TO_EXPIRY } = roll;
 const { formatPaperForTelegram, paperTelegramAllowed, paperRepeatKeyboard, formatPaperSignalCard, paperDecisionKeyboard } = await import(alertsUrl);
 // Для карточки сигнала: список условий стратегии, риск позиции в рублях, подпись «горизонт · таймфрейм».
 const { evaluateStrategy } = await import(pathToFileURL(path.join(tmp, 'strategy.js')).href);
@@ -169,10 +172,10 @@ async function brokerFutureMargin(ticker) {
   return res;
 }
 
-async function loadSpecs(ticker, instrumentType) {
+async function loadSpecs(ticker, instrumentType, allowRelay = false) {
   if (instrumentType === 'future') {
     const card = await fetchActiveFutureCard(ticker);
-    const broker = await brokerFutureMargin(ticker);
+    const broker = allowRelay ? await brokerFutureMargin(ticker) : null;
     if (!card) {
       return {
         lot: 1, minStep: 1, minStepAmount: 0, initialMargin: 0, approx: true,
@@ -210,14 +213,14 @@ function cachedCandles(args) {
   return candleCache.get(key);
 }
 
-async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, strategy: strategyOverride, multi = false }) {
+async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, strategy: strategyOverride, multi = false, replay = null }) {
   const strategy = strategyOverride || strategyFor(item, profile);
   // Ключ «уже открыта»: в одностратегийном режиме — тикер, в многостратегийном — тикер+стратегия.
   const dedupeKey = (t) => (multi ? `${t}|${strategy?.id || ''}` : t);
   if (!strategy?.conditions?.length) return { skipped: 'у стратегии нет условий' };
 
   const instrumentType = item.instrumentType || 'stock';
-  if (!FORCE && !shouldWatchNow(instrumentType, profile.alertPrefs)) {
+  if (!replay && !FORCE && !shouldWatchNow(instrumentType, profile.alertPrefs)) {
     return { skipped: marketPhase(instrumentType).label };
   }
   // Не больше одной открытой бумажной на тикер — иначе за месяц накопится свалка из
@@ -233,7 +236,7 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   let rootTicker = null;
   if (instrumentType === 'future') {
     const minDays = Number(profile.alertPrefs?.futuresMinDaysToExpiry) || DEFAULT_MIN_DAYS_TO_EXPIRY;
-    const guard = await entryGuard(item.ticker, 'future', new Date(), minDays);
+    const guard = replay?.guard || await entryGuard(item.ticker, 'future', new Date(), minDays);
     if (!guard.ok) return { skipped: guard.reason };
     tradeTicker = guard.ticker;
     rootTicker = guard.rootTicker || null;
@@ -243,7 +246,8 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   // Рабочий таймфрейм стратегии (если задан при постановке на сопровождение) важнее таймфрейма записи радара.
   const tfKey = timeframeFor(strategy, item, profile, DEFAULT_TIMEFRAME);
   const tf = TIMEFRAMES[tfKey] || TIMEFRAMES[DEFAULT_TIMEFRAME];
-  const candles = await cachedCandles({
+  const candles = replay?.candles || await cachedCandles({
+    tinkoffToken: personalFeed(profile, tfKey),
     ticker: item.ticker,
     instrumentType,
     toDate: new Date(),
@@ -251,7 +255,8 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
     lookbackDays: tf.lookbackDays,
   });
   // Нужны минимум два бара: на одном ищем сигнал, по открытию следующего входим.
-  if (!candles || candles.length < 2) return { skipped: 'мало свечей' };
+  if (!candles || candles.length < 2) throw Error('слишком мало свечей');
+  if (!replay) assertFresh(candles, tf.minutes);
 
   // Сигнал считается по ПОСЛЕДНЕМУ ЗАКРЫТОМУ бару, вход — по открытию следующего. Так же
   // считает бэктест, и так же это выглядело бы в жизни: условия видны только на закрытии
@@ -299,7 +304,7 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   const sizingStopPrice = stopPrice ?? computeRiskStopPrice(direction, entryPrice, rules, priceCtx);
   if (sizingStopPrice == null) return { skipped: 'нет ни стопа, ни трейлинга — объём по риску не посчитать' };
 
-  const specs = await loadSpecs(tradeTicker, instrumentType);
+  const specs = replay ? await replay.specs() : await loadSpecs(tradeTicker, instrumentType, uid === legacyOwner());
   const strategies = profile.strategies || [];
   // Журнал читается только здесь — когда сигнал уже сошёлся и объём реально считается (см. loadAllTrades в main).
   const computed = computeBaskets({ userProfile: profile, strategies, trades: await getAllTrades() });
@@ -393,15 +398,21 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
     riskTooBig: riskTooBig || undefined,
   };
 
-  if (DRY) return { opened: paper, dry: true };
-  const ref = await db.collection('paperTrades').add({
+  if (DRY || replay) return { opened: paper, dry: true };
+  const ref = db.collection('paperTrades').doc(paperId(uid, paper));
+  try {
+    await ref.create({
     ...paper,
     uid,
     paper: true,
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  });
-  if (paperTelegramAllowed(profile.alertPrefs, paper.entryStrategyId, profile.strategies)) {
+    });
+  } catch (error) {
+    if (error.code === 6 || error.code === 'already-exists') return { skipped: 'сигнал уже обработан' };
+    throw error;
+  }
+  if (uid === legacyOwner() && paperTelegramAllowed(profile.alertPrefs, paper.entryStrategyId, profile.strategies)) {
     // Подробная карточка: стратегия и таймфрейм, вход/стоп/цель в процентах, прибыль к риску,
     // объём и риск в рублях и процентах капитала, какие условия сошлись и какие нет.
     const conditions = evalResults.filter((r) => !r.na).map((r) => ({ label: r.label, passed: !!r.passed }));
@@ -419,6 +430,7 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
         apiBase: process.env.TELEGRAM_API_BASE || 'https://api.telegram.org',
         ticker: paper.ticker, trade: paper, tfKey, signalDate: signalBar.date,
         getCandles: (k) => (k === tfKey ? Promise.resolve(candles) : cachedCandles({
+          tinkoffToken: personalFeed(profile, k),
           ticker: item.ticker, instrumentType, toDate: new Date(), timeframe: k, lookbackDays: (TIMEFRAMES[k] || TIMEFRAMES.D1).lookbackDays,
         })),
       });
@@ -442,9 +454,10 @@ async function saveRobotCheck(db, item, text, opened) {
   try {
     await db.collection('radarItems').doc(item.id).update({
       robotCheck: { at: new Date().toISOString(), text: String(text).slice(0, 700), opened },
-    });
+    }, { lastUpdateTime: item.revision });
   } catch (e) {
-    console.error(`robotCheck ${item.ticker}: ${e.message}`);
+    process.exitCode = 1;
+    console.error('Не удалось записать результат радара');
   }
 }
 
@@ -454,14 +467,16 @@ async function main() {
     return;
   }
   const db = initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (!uids.length) throw new Error('Нет ALERT_UIDS');
+  const uids = await paperAccounts(db);
 
   for (const uid of uids) {
-    const profile = (await db.collection('users').doc(uid).get()).data() || {};
+    try {
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    if (!profile || profile.paperAutomation === false) continue;
+    candleCache.clear();
 
     const radarSnap = await db.collection('radarItems').where('uid', '==', uid).get();
-    const items = radarSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const items = radarSnap.docs.map((d) => ({ ...d.data(), id: d.id, revision: d.updateTime }));
     if (!items.length) { console.log(`[${uid}] радар пуст`); continue; }
 
     // Уже открытые бумажные — чтобы не заводить вторую по тому же тикеру.
@@ -484,7 +499,7 @@ async function main() {
     let tradesPromise = null;
     const getAllTrades = () => {
       if (!tradesPromise) {
-        tradesPromise = db.collection('trades').where('uid', '==', uid).get().then((snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        tradesPromise = db.collection('trades').where('uid', '==', uid).get().then((snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id, revision: d.updateTime })));
       }
       return tradesPromise;
     };
@@ -516,13 +531,16 @@ async function main() {
             console.log(`[${uid}] ${item.ticker}${label ? ' ' + label : ': '}${res.skipped}`);
           }
         } catch (e) {
-          console.error(`[${uid}] ${item.ticker}: ${e.message}`);
-          verdicts.push(`${label}ошибка проверки: ${e.message}`);
+          process.exitCode = 1;
+          console.error('Ошибка радара', issue(e));
+          verdicts.push(label + 'ошибка проверки — ' + issue(e));
         }
       }
       await saveRobotCheck(db, item, verdicts.join(' · '), anyOpened);
     }
+    } catch { process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
   }
 }
 
-main().catch((e) => failWith(e, 1));
+export { roll, initFirebase, checkItem, strategiesFor, timeframeFor, fetchDailyCandles, TIMEFRAMES, shouldWatchNow, loadSpecs };
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main().catch((e) => failWith(e, 1));
