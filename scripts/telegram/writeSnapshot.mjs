@@ -15,6 +15,7 @@
 // Переменные окружения: FIREBASE_SERVICE_ACCOUNT, ALERT_UIDS, TELEGRAM_CHAT_ID,
 //   CF_API_TOKEN, CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID.
 // Флаг --dry — посчитать и напечатать снимок, но не отправлять.
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -184,7 +185,7 @@ async function buildHist(db, uid) {
 
 async function main() {
   const db = initFirebase();
-  const uid = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean)[0];
+  const uid = legacyOwner();
   if (!uid) throw new Error('Нет ALERT_UIDS');
 
   // «Живая» часть (открытое, радар) читается каждый проход; историческая — только если что-то изменилось или снимок старый.

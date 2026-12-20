@@ -19,6 +19,7 @@
 //   Без RELAY_URL/RELAY_KEY робот молча пропускает шаг: без доступа к брокеру определять нечего.
 //
 // Флаги: --dry — ничего не писать и не отправлять, только показать, что увидел.
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -109,7 +110,7 @@ async function main() {
     return;
   }
   const db = initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const uids = [legacyOwner()].filter(Boolean);
   if (!uids.length) throw new Error('Нет ALERT_UIDS');
   const env = brokerEnv();
 

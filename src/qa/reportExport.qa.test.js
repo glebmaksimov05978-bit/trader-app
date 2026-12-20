@@ -1,3 +1,4 @@
+import ReportScheduleTab from '../components/report/ReportScheduleTab';
 // Снимки окна «Выгрузить отчёт» (вкладки «Скачать сейчас» и «По расписанию») для просмотра глазами:
 // QA_PREVIEW=1 CI=true npx react-scripts test --watchAll=false src/qa/reportExport
 // Результат — scripts/_preview/export-*.html. Без QA_PREVIEW тест пропускается.
@@ -59,7 +60,11 @@ run('окно выгрузки отчёта', () => {
           defaultScope="real" defaultStrategies={[]} pageRange={null} profile={profile} canSchedule updateUserProfile={async () => {}} />);
       });
       snap('now');
-      await click(byText('По расписанию'));
+      expect(byText('Скачать PDF')).toBeTruthy();
+      expect(byText('Скачать Word')).toBeTruthy();
+      expect(byText('По расписанию')).toBeUndefined();
+      await act(async () => {root.render(<ReportScheduleTab profile={profile} strategyList={[]} updateUserProfile={async () => {}} />);});
+      expect(byText('Добавить расписание')).toBeTruthy();
       snap('schedules');
       await click(byText('Добавить расписание'));
       snap('editor');

@@ -136,10 +136,12 @@ async function fetchCandlesFromMoex(ticker, instrumentType, from, to, moexInterv
     const idx = (name) => cols.indexOf(name);
     const iOpen = idx('open'), iClose = idx('close'), iHigh = idx('high'), iLow = idx('low'),
       iVolume = idx('volume'), iBegin = idx('begin');
-
+    if (!Array.isArray(json.candles?.data) || [iOpen, iClose, iHigh, iLow, iBegin].includes(-1))
+      throw new Error('Некорректный ответ MOEX');
     for (const r of rows) {
       const close = r[iClose];
-      if (!Number.isFinite(close)) continue;
+      if (![close, r[iOpen], r[iHigh], r[iLow], +parseMoexTime(r[iBegin])].every(Number.isFinite))
+        throw new Error('Повреждённая свеча MOEX');
       out.push({
         date: parseMoexTime(r[iBegin]),
         open: r[iOpen], high: r[iHigh], low: r[iLow], close, volume: r[iVolume],
@@ -167,7 +169,7 @@ const TINKOFF_MAX_SPAN_DAYS = {
 
 const TINKOFF_PARALLEL_WINDOWS = 4;
 
-async function fetchCandlesFromTinkoff(ticker, instrumentType, from, to, token, tinkoffInterval) {
+async function fetchCandlesFromTinkoff(ticker, instrumentType, from, to, token, tinkoffInterval, includeCurrent) {
   const api = new TinkoffAPI(token);
   const instrument = instrumentType === 'future'
     ? await api.getFutureByTicker(ticker)
@@ -207,7 +209,9 @@ async function fetchCandlesFromTinkoff(ticker, instrumentType, from, to, token, 
   const seen = new Set();
   const out = [];
   for (const c of allCandles) {
-    if (c.isComplete === false || seen.has(c.time)) continue;
+    if ((!includeCurrent && c.isComplete === false) || seen.has(c.time)) continue;
+    if (!Number.isFinite(Date.parse(c.time)) || ['open', 'low', 'high', 'close'].some(k => !c[k] || !Number.isFinite(moneyToFloat(c[k]))))
+      throw new Error('Повреждённая свеча Т-Банка');
     seen.add(c.time);
     out.push({
       date: new Date(c.time),
@@ -221,10 +225,7 @@ async function fetchCandlesFromTinkoff(ticker, instrumentType, from, to, token, 
 
 // Returns candles at the requested timeframe, ending at `toDate`, going back far enough
 // for a 200-bar SMA/EMA at that granularity. Ascending by date. Currency pairs always go
-// through MOEX — the Tinkoff wrapper here has no currency-instrument lookup yet. M5/M15
-// silently fall back to D1 without a token rather than erroring, since the caller (UI)
-// is expected to not offer those buttons in the first place — this is a safety net, not
-// the primary gate.
+// through MOEX. No substitution of daily candles for intraday requests.
 // Подключаемый разборщик «вечных» инструментов (нефть, газ, платина…), см. futuresRoll.js.
 // Регистрируется самим модулем futuresRoll при его загрузке, а не импортом отсюда: у
 // candles.js нет и не должно быть новых зависимостей — его без правок загружают десятки
@@ -232,13 +233,16 @@ async function fetchCandlesFromTinkoff(ticker, instrumentType, from, to, token, 
 let rootResolver = null;
 export function registerRootResolver(fn) { rootResolver = fn; }
 
-export async function fetchDailyCandles({ ticker, instrumentType, toDate, tinkoffToken, timeframe = DEFAULT_TIMEFRAME, lookbackDays }) {
+export async function fetchDailyCandles({ ticker, instrumentType, toDate, tinkoffToken, timeframe = DEFAULT_TIMEFRAME, lookbackDays, includeCurrent = false }) {
+  if (!Object.prototype.hasOwnProperty.call(TIMEFRAMES, timeframe)) throw new Error('Неизвестный таймфрейм');
+  const effectiveTf = TIMEFRAMES[timeframe];
+  if (effectiveTf.requiresToken && !tinkoffToken) {
+    throw new Error('Для ' + timeframe + ' нужен личный токен Т-Инвестиций');
+  }
   if (rootResolver) {
-    const stitched = await rootResolver({ ticker, instrumentType, toDate, tinkoffToken, timeframe, lookbackDays });
+    const stitched = await rootResolver({ ticker, instrumentType, toDate, tinkoffToken, timeframe, lookbackDays, includeCurrent });
     if (stitched) return stitched;
   }
-  const tf = TIMEFRAMES[timeframe] || TIMEFRAMES[DEFAULT_TIMEFRAME];
-  const effectiveTf = (tf.requiresToken && !tinkoffToken) ? TIMEFRAMES[DEFAULT_TIMEFRAME] : tf;
 
   const to = new Date(toDate);
   const from = new Date(to.getTime() - (lookbackDays ?? effectiveTf.lookbackDays) * 86400 * 1000);
@@ -246,16 +250,14 @@ export async function fetchDailyCandles({ ticker, instrumentType, toDate, tinkof
   const canUseTinkoff = tinkoffToken && effectiveTf.tinkoffInterval && (instrumentType === 'stock' || instrumentType === 'future');
   if (canUseTinkoff) {
     try {
-      const candles = await fetchCandlesFromTinkoff(ticker, instrumentType, from, to, tinkoffToken, effectiveTf.tinkoffInterval);
+      const candles = await fetchCandlesFromTinkoff(ticker, instrumentType, from, to, tinkoffToken, effectiveTf.tinkoffInterval, includeCurrent);
       if (candles.length) return candles.sort((a, b) => a.date - b.date);
-    } catch {
-      // Falls through to MOEX — e.g. instrument not resolvable via this Tinkoff account.
+    } catch (error) {
+      if (!effectiveTf.moexInterval) throw new Error('Не удалось получить свечи Т-Банка для ' + timeframe);
+      // Резервный источник допустим только с тем же периодом.
     }
   }
-  if (!effectiveTf.moexInterval) {
-    // Timeframe has no MOEX equivalent (M5/M15) and no usable token — nothing to fetch.
-    throw new Error(`Таймфрейм ${effectiveTf.label} доступен только с токеном Т-Инвестиций`);
-  }
+  if (!effectiveTf.moexInterval) throw new Error('Нет свечей Т-Банка для ' + timeframe);
   const candles = await fetchCandlesFromMoex(ticker, instrumentType, from, to, effectiveTf.moexInterval);
   return candles.sort((a, b) => a.date - b.date);
 }

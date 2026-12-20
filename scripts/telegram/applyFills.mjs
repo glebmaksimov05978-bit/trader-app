@@ -15,6 +15,7 @@
 //
 // Переменные окружения: FIREBASE_SERVICE_ACCOUNT, ALERT_UIDS, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
 //   CF_API_TOKEN, CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID. Флаг --dry — показать, что было бы сделано.
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -178,7 +179,7 @@ async function main() {
   const cf = CF();
   if (!cf) { console.log('CF_* не заданы — переносить нечего'); return; }
   const db = initFirebase();
-  const uid = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean)[0];
+  const uid = legacyOwner();
   if (!uid) throw new Error('Нет ALERT_UIDS');
 
   const list = await fetch(`${cf.base}/keys?prefix=fill:&limit=100`, { headers: cf.headers });

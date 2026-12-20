@@ -16,7 +16,7 @@ import { computeIndicatorsAtEntry } from '../services/analytics/indicators';
 import { computePatternsAtEntry } from '../services/analytics/patterns';
 import { computeMarketContextAtEntry } from '../services/analytics/marketContext';
 import { evaluateStrategy, getActiveStrategy, getStrategies } from '../services/analytics/strategy';
-import { workTimeframeOf } from '../services/analytics/strategyMeta';
+import { timeframeFor } from '../services/analytics/strategyMeta';
 import { userLevelsForChart } from '../services/chartDrawings';
 
 const RadarLiveContext = createContext(null);
@@ -29,6 +29,11 @@ export function RadarLiveProvider({ children }) {
   const [radarUpdatedAt, setRadarUpdatedAt] = useState(null);
   const [radarResults, setRadarResults] = useState({}); // itemId -> { result, error }
   const prevPctRef = useRef({});
+  const manual = useRef(null);
+  const [checking, setChecking] = useState(false);
+  const [checkedItems, setCheckedItems] = useState(null);
+  const [checkError, setCheckError] = useState('');
+  const refresh = () => manual.current?.();
 
   // Turning the app account off, or the strategy being cleared, should turn Live off
   // too rather than keep silently polling with nothing meaningful to check.
@@ -45,7 +50,12 @@ export function RadarLiveProvider({ children }) {
   useEffect(() => {
     const activeStrategy = getActiveStrategy(userProfile);
     const anyUsable = getStrategies(userProfile).some((s) => s.conditions?.length);
-    if (!radarLive || !user || !anyUsable) return;
+    setChecking(false);
+    if (!user || !anyUsable) {
+      setRadarResults({});
+      setRadarUpdatedAt(null);
+      return;
+    }
     let cancelled = false;
 
     // Каждый тикер проверяется по СВОЕЙ стратегии, если она задана при добавлении в
@@ -62,19 +72,19 @@ export function RadarLiveProvider({ children }) {
     const checkOne = async (item, strategy) => {
       try {
         const now = new Date();
+        const tf = timeframeFor(strategy, item, userProfile);
         const candles = await fetchDailyCandles({
           ticker: item.ticker,
           instrumentType: item.instrumentType || 'stock',
           toDate: now,
           tinkoffToken: userProfile?.tinkoffToken,
           // Рабочий таймфрейм стратегии (из Капитала) важнее, чем у записи радара — как у робота.
-          timeframe: workTimeframeOf(strategy) || item.timeframe || undefined,
+          timeframe: tf,
         });
         const indicators = computeIndicatorsAtEntry(candles, now);
         const patterns = computePatternsAtEntry(candles, now);
         const marketContext = computeMarketContextAtEntry(candles, now);
         if (!indicators) throw new Error('Нет исторических свечей по этому тикеру');
-        const tf = workTimeframeOf(strategy) || item.timeframe || 'D1';
         const userLevels = userLevelsForChart(userProfile, item.ticker, tf, candles);
         const result = evaluateStrategy(strategy, { indicators, patterns, marketContext, userLevels, plan: {} });
         return { result, error: null };
@@ -85,6 +95,9 @@ export function RadarLiveProvider({ children }) {
 
     const pollAll = async (isBaseline) => {
       const items = await getRadarItems(user.uid);
+      if (cancelled) return;
+      setCheckedItems(items);
+      setRadarResults({});
       for (const item of items) {
         if (cancelled) return;
         const itemStrategy = strategyFor(item);
@@ -93,6 +106,7 @@ export function RadarLiveProvider({ children }) {
           continue;
         }
         const { result, error } = await checkOne(item, itemStrategy);
+        if (cancelled) return;
         setRadarResults((s) => ({ ...s, [item.id]: { result, error } }));
         if (!result?.total) continue;
         const pct = Math.round((result.passed / result.total) * 100);
@@ -109,13 +123,24 @@ export function RadarLiveProvider({ children }) {
       if (!cancelled) setRadarUpdatedAt(new Date());
     };
 
-    pollAll(true);
-    const interval = setInterval(() => pollAll(false), POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
+    let busy = false;
+    const run = async (baseline) => {
+      if (busy || cancelled) return;
+      busy = true;
+      setChecking(true);
+      setCheckError('');
+      try { await pollAll(baseline); }
+      catch { if (!cancelled) setCheckError('Не удалось получить радар. Повторите проверку.'); }
+      finally { busy = false; if (!cancelled) setChecking(false); }
+    };
+    manual.current = () => run(true);
+    if (radarLive) run(true);
+    const interval = radarLive ? setInterval(() => run(false), POLL_INTERVAL_MS) : null;
+    return () => { cancelled = true; manual.current = null; clearInterval(interval); };
   }, [radarLive, user, userProfile]);
 
   return (
-    <RadarLiveContext.Provider value={{ radarLive, setRadarLive, radarUpdatedAt, radarResults }}>
+    <RadarLiveContext.Provider value={{ radarLive, setRadarLive, radarUpdatedAt, radarResults, checking, refresh, checkedItems, checkError }}>
       {children}
     </RadarLiveContext.Provider>
   );

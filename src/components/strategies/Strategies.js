@@ -10,7 +10,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { TRUSTED_UIDS } from '../../constants/trustedUids';
 import { getStrategies } from '../../services/analytics/strategy';
 import { getPaperTrades } from '../../services/paperTrades';
 import { groupPaperByStrategy } from '../../services/analytics/paperGroups';
@@ -25,15 +24,14 @@ import '../cockpit/Cockpit.css';
 import '../report/MonthlyReport.css';
 
 export default function Strategies() {
-  const { user, userProfile, isAdmin } = useAuth();
+  const { user, userProfile } = useAuth();
   const navigate = useNavigate();
-  const canBacktest = !!(isAdmin || TRUSTED_UIDS.includes(user?.uid));
   const tabs = useMemo(() => [
     { id: 'rules', label: 'Правила' },
     { id: 'setup', label: 'Мой сетап' },
-    ...(canBacktest ? [{ id: 'history', label: 'История' }] : []),
+    { id: 'history', label: 'История' },
     { id: 'live', label: 'Вживую' },
-  ], [canBacktest]);
+  ], []);
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = tabs.some((t) => t.id === searchParams.get('tab')) ? searchParams.get('tab') : 'rules';
   const setTab = (id) => setSearchParams((p) => { if (id === 'rules') p.delete('tab'); else p.set('tab', id); return p; }, { replace: true });
@@ -54,7 +52,7 @@ export default function Strategies() {
 
   // Нажатие на стратегию открывает Сопровождение уже в её режиме.
   const openInCockpit = (id) => {
-    writeCkView({ scopeId: id, strategyId: id, previewTicker: null, previewType: null, activeId: null });
+    writeCkView(user.uid, { scopeId: id, strategyId: id, previewTicker: null, previewType: null, activeId: null });
     navigate('/cockpit');
   };
 
@@ -80,7 +78,7 @@ export default function Strategies() {
 
       {tab === 'setup' && <SetupBuilder user={user} userProfile={userProfile} />}
 
-      {tab === 'history' && canBacktest && <Backtest embedded />}
+      {tab === 'history' && <Backtest embedded />}
 
       {tab === 'live' && (
         <>

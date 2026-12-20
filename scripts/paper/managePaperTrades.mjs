@@ -23,6 +23,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import admin from 'firebase-admin';
+import { legacyOwner, paperAccounts, personalFeed, issue, assertFresh } from '../lib/robotAccounts.mjs';
 import { failWith } from '../lib/quota.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,7 +38,7 @@ function esmify(src, extra = []) {
   fs.writeFileSync(out, t, 'utf8');
   return pathToFileURL(out).href;
 }
-fs.writeFileSync(path.join(tmp, 'tinkoff.js'), 'export class TinkoffAPI {}\nexport function moneyToFloat(){return 0;}\n');
+esmify(path.join(repoRoot, 'src/services/tinkoff.js'));
 // Заглушки для двух браузерных зависимостей tradeClose.js — сама формула P&L
 // (computeClosePnl) их не вызывает, но ES-модуль обязан разрешить все свои import
 // в момент загрузки, даже неиспользуемые в конкретном вызове.
@@ -135,7 +136,8 @@ function indexAtOrBefore(candles, date) {
 
 function strategyForTrade(trade, profile) {
   const all = profile.strategies || [];
-  return all.find((s) => s.id === trade.entryStrategyId) || all.find((s) => s.id === profile.activeStrategyId) || all[0] || null;
+  if (trade.entryStrategyId) return all.find(s => s.id === trade.entryStrategyId) || null;
+  return all.find(s => s.id === profile.activeStrategyId) || all[0] || profile.strategy || null;
 }
 
 /**
@@ -181,7 +183,9 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
   const events = [];
 
   for (const fire of newFires) {
-    const qty = Math.max(1, Math.round(fire.fraction * originalVolume));
+    const left = originalVolume - legs.filter(l => l.type === 'close').reduce((n,l) => n + Number(l.quantity), 0);
+    if (left <= 0) break;
+    const qty = Math.min(left, Math.max(1, Math.round(fire.fraction * originalVolume)));
     const result = computeClosePnl({ trade, exitPrice: fire.price, qty, commRate });
     if (!result) continue;
     pnlAdd += result.pnl;
@@ -198,7 +202,10 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
   const remainingAfterFires = Math.max(0, originalVolume - closedSoFar);
 
   let patch = null;
-  if (state.exit) {
+  if (remainingAfterFires === 0 && events.length) {
+    const last = legs[legs.length - 1];
+    patch = { status: 'closed', remainingVolume: 0, closeDate: last.timestampUtc, closedAt: last.timestampUtc, exitPrice: last.price };
+  } else if (state.exit && remainingAfterFires > 0) {
     // У объекта выхода есть index и цена, но НЕТ даты: движок собирает его как
     // `{ index: i, ...intrabar }`, а checkIntrabarExit/updateTrailAndCheckExit возвращают
     // только { price, reason }. (У частичных фиксаций из state.fired дата есть — там её
@@ -206,7 +213,7 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
     // на первой же закрытой сделке — поймано тестом. Берём дату из свечи по индексу.
     const exitDate = candles[state.exit.index]?.date ?? candles[candles.length - 1].date;
     const exitAt = new Date(exitDate).toISOString();
-    const qty = Math.max(1, Math.round(remainingAfterFires) || originalVolume);
+    const qty = remainingAfterFires;
     const result = computeClosePnl({ trade, exitPrice: state.exit.price, qty, commRate });
     if (result) {
       pnlAdd += result.pnl;
@@ -287,33 +294,42 @@ export function planExpiryClose({ trade, lastBar, commRate }) {
 // Обвязка вокруг чистого решения выше: сходить за свечами, применить результат к базе.
 async function manageTrade({ db, uid, profile, trade }) {
   const strategy = strategyForTrade(trade, profile);
-  if (!strategy) return { skipped: 'стратегия сделки удалена — нечем вести' };
+  if (!strategy) throw Error('Стратегия сделки недоступна');
 
   const tfKey = trade.entryTimeframe || DEFAULT_TIMEFRAME;
   const tf = TIMEFRAMES[tfKey] || TIMEFRAMES[DEFAULT_TIMEFRAME];
   const candles = await fetchDailyCandles({
     ticker: trade.ticker, instrumentType: trade.instrumentType || 'stock',
-    toDate: new Date(), timeframe: tfKey, lookbackDays: tf.lookbackDays,
+    toDate: new Date(), timeframe: tfKey, tinkoffToken: personalFeed(profile, tfKey), includeCurrent: true,
+    lookbackDays: Math.max(tf.lookbackDays, Math.ceil((Date.now() - Date.parse(trade.openedAt)) / 86400000) + 10),
   });
-  if (!candles?.length) return { skipped: 'нет свечей' };
+  if (!candles?.length) throw Error('нет свечей');
 
   // Фьючерс, которого уже нет в списке действующих и по которому свечи прекратились, истёк:
   // сделку нужно закрыть, а не ждать бар, который не появится. Сбой списка биржи — не повод
   // закрывать (expiry остаётся undefined), поэтому ловим исключение и идём дальше.
   const lastBar = candles[candles.length - 1];
-  if ((trade.instrumentType || 'stock') === 'future' && Date.now() - new Date(lastBar.date).getTime() > 36 * 3600 * 1000) {
-    let expiry;
-    try { expiry = await expiryOfContract(trade.ticker); } catch { expiry = undefined; }
+  const entryIndex = indexAtOrBefore(candles, trade.openedAt);
+  if (entryIndex < 0) throw Error('нет свечей входа');
+  const commRate = trade.commissionRate
+    ?? commissionRateFor(profile.brokerTariff || DEFAULT_TARIFF, trade.instrumentType || 'stock').rate;
+  const plan = planPaperUpdate({
+    trade, rules: strategy.exitRules || {}, candles, entryIndex, commRate,
+  });
+  // Сначала исполняются все пропущенные выходы, затем экспирация остатка.
+  if (plan.patch?.status !== 'closed' && (trade.instrumentType || 'stock') === 'future' && Date.now() - new Date(lastBar.date).getTime() > 36 * 3600 * 1000) {
+    const expiry = await expiryOfContract(trade.ticker);
     if (expiry === null) {
       const commRateX = trade.commissionRate
         ?? commissionRateFor(profile.brokerTariff || DEFAULT_TARIFF, 'future').rate;
-      const expPlan = planExpiryClose({ trade, lastBar, commRate: commRateX });
+      const expPlan = planExpiryClose({ trade: { ...trade, ...plan.patch }, lastBar, commRate: commRateX });
+      if (plan.patch && expPlan.patch) expPlan.patch = { ...plan.patch, ...expPlan.patch };
       if (expPlan.skipped) return expPlan;
       if (DRY) return { ...expPlan, dry: true };
       await db.collection('paperTrades').doc(trade.id).update({
         ...expPlan.patch, updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      if (paperTelegramAllowed(profile.alertPrefs, trade.entryStrategyId, profile.strategies)) {
+      }, { lastUpdateTime: trade.revision });
+      if (uid === legacyOwner() && paperTelegramAllowed(profile.alertPrefs, trade.entryStrategyId, profile.strategies)) {
         await notifyPaper(formatPaperForTelegram({
           title: `${trade.ticker} ${trade.direction === 'short' ? 'шорт' : 'лонг'} — закрыта по экспирации`,
           lines: [...expPlan.events, `Итог по сделке: ${expPlan.patch.pnl} ₽.`],
@@ -324,23 +340,14 @@ async function manageTrade({ db, uid, profile, trade }) {
     }
   }
 
-  const entryIndex = indexAtOrBefore(candles, trade.openedAt);
-  if (entryIndex < 0 || entryIndex >= candles.length - 1) return { skipped: 'новых баров ещё нет' };
-
-  const commRate = trade.commissionRate
-    ?? commissionRateFor(profile.brokerTariff || DEFAULT_TARIFF, trade.instrumentType || 'stock').rate;
-
-  const plan = planPaperUpdate({
-    trade, rules: strategy.exitRules || {}, candles, entryIndex, commRate,
-  });
   if (plan.skipped) return plan;
 
   if (DRY) return { ...plan, dry: true };
   await db.collection('paperTrades').doc(trade.id).update({
     ...plan.patch,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  });
-  if (paperTelegramAllowed(profile.alertPrefs, trade.entryStrategyId, profile.strategies)) {
+  }, { lastUpdateTime: trade.revision });
+  if (uid === legacyOwner() && paperTelegramAllowed(profile.alertPrefs, trade.entryStrategyId, profile.strategies)) {
     const closed = plan.patch.status === 'closed';
     const left = plan.patch.remainingVolume ?? trade.remainingVolume;
     await notifyPaper(formatPaperForTelegram({
@@ -359,11 +366,12 @@ async function manageTrade({ db, uid, profile, trade }) {
 
 async function main() {
   const db = initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (!uids.length) throw new Error('Нет ALERT_UIDS');
+  const uids = await paperAccounts(db);
 
   for (const uid of uids) {
-    const profile = (await db.collection('users').doc(uid).get()).data() || {};
+    try {
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    if (!profile || profile.paperAutomation === false) continue;
     const snap = await db.collection('paperTrades')
       .where('uid', '==', uid)
       .where('status', 'in', ['open', 'partial'])
@@ -371,7 +379,7 @@ async function main() {
     console.log(`[${uid}] бумажных в работе: ${snap.size}`);
 
     for (const doc of snap.docs) {
-      const trade = { id: doc.id, ...doc.data() };
+      const trade = { ...doc.data(), id: doc.id, revision: doc.updateTime };
       try {
         const res = await manageTrade({ db, uid, profile, trade });
         if (res.events?.length) {
@@ -380,11 +388,15 @@ async function main() {
           console.log(`[${uid}] ${trade.ticker}: ${res.skipped}`);
         }
       } catch (e) {
-        console.error(`[${uid}] ${trade.ticker}: ${e.message}`);
+        process.exitCode = 1;
+        console.error('Ошибка сопровождения', issue(e));
       }
     }
+    } catch { process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
   }
 }
+
+export { strategyForTrade, commissionRateFor, DEFAULT_TARIFF, expiryOfContract };
 
 // main() запускается только когда файл вызвали напрямую. Без этой проверки тест, который
 // импортирует planPaperUpdate, немедленно поднимал бы Firebase и падал на отсутствии ключа.

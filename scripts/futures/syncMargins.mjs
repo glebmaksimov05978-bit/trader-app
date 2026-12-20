@@ -15,6 +15,7 @@
 //
 // Окружение: FIREBASE_SERVICE_ACCOUNT, ALERT_UIDS, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, (необязательно) RELAY_URL, RELAY_URL_BACKUP, RELAY_KEY.
 // Флаги: --dry — только показать; --force — не ждать часа с прошлого прохода.
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -157,7 +158,7 @@ ${text}`);
 
 async function main() {
   const db = await initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const uids = [legacyOwner()].filter(Boolean);
   if (!uids.length) throw new Error('Нет ALERT_UIDS');
   await runMargins({ db, uids, force: FORCE, dry: DRY });
 }

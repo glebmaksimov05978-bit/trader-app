@@ -60,11 +60,11 @@ import './Cockpit.css';
 // браузера. Раньше вся картина жила в адресе и в состоянии страницы, поэтому «зашёл в Капитал поправить стратегию и вернулся» =
 // всё сброшено и график надо открывать заново. sessionStorage — одна вкладка браузера; нет доступа — просто не помним.
 const CK_VIEW_KEY = 'ck_view_v1';
-export function readCkView() {
-  try { return JSON.parse(sessionStorage.getItem(CK_VIEW_KEY) || 'null') || {}; } catch { return {}; }
+export function readCkView(uid) {
+  try { return JSON.parse(sessionStorage.getItem(CK_VIEW_KEY + uid) || 'null') || {}; } catch { return {}; }
 }
-export function writeCkView(patch) {
-  try { sessionStorage.setItem(CK_VIEW_KEY, JSON.stringify({ ...readCkView(), ...patch })); } catch { /* не критично */ }
+export function writeCkView(uid, patch) {
+  try { sessionStorage.setItem(CK_VIEW_KEY + uid, JSON.stringify({ ...readCkView(uid), ...patch })); } catch { /* не критично */ }
 }
 const fmtPct = (v, d = 2) => (v == null ? '—' : `${Number(v.toFixed(d)) > 0 ? '+' : ''}${(Number(v.toFixed(d)) || 0).toFixed(d)}%`);
 const fmtRub = (v) => (v == null ? '—'
@@ -147,7 +147,7 @@ export default function Cockpit() {
   const trialRunning = useRef(false);
   // Что человек смотрел до ухода со вкладки (читается один раз при входе) — см. readCkView.
   const savedView = useRef(null);
-  if (savedView.current === null) savedView.current = readCkView();
+  if (savedView.current === null) savedView.current = readCkView(user?.uid);
   // Какую стратегию показывать в списке бумажных: 'all' или ключ стратегии.
   const [paperFilter, setPaperFilter] = useState(savedView.current.scopeId || 'all');
   // Режим Сопровождения: 'all' — общий обзор, иначе id стратегии. Режим стратегии сужает всё сразу:
@@ -299,7 +299,7 @@ export default function Cockpit() {
   };
 
   useEffect(() => {
-    writeCkView({ previewTicker: previewTicker || null, previewType: previewTicker ? previewType : null, activeId: previewTicker ? null : activeId, scopeId, taOpen, strategyId });
+    writeCkView(user?.uid, { previewTicker: previewTicker || null, previewType: previewTicker ? previewType : null, activeId: previewTicker ? null : activeId, scopeId, taOpen, strategyId });
   }, [previewTicker, previewType, activeId, scopeId, taOpen, strategyId]);
 
   // Запомненный режим мог относиться к стратегии, которую потом удалили, — тогда возвращаемся в общий обзор.
@@ -1237,6 +1237,8 @@ export default function Cockpit() {
                           хватает, робот открыл её одним контрактом только ради наблюдения. */}
                       <div className="ck-pos-sub">
                         {fmtNum(parseFloat(t.volume) || 0, 0)} {t.instrumentType === 'future' ? 'конт.' : 'лот.'} · вход {fmtNum(t.entryPrice)}{levSuffix(t)}
+                        {t.reconstructed ? ' · восстановлено по свечам' : ''}
+                        {t.reconstructed && t.sizingApprox ? ' · расчётный объём' : ''}
                         {t.riskTooBig ? ' · объём условный' : ''}
                         {t.repeatedAt ? ' · повторена' : ''}
                       </div>
@@ -1657,6 +1659,12 @@ export default function Cockpit() {
                       {trade.repeatedAt && (
                         <div className="ck-order-hint">
                           Эту сделку ты уже повторял — проверь Журнал, чтобы не войти второй раз.
+                        </div>
+                      )}
+                      {trade.reconstructed && (
+                        <div className="ck-order-hint">
+                          Вход восстановлен по историческим свечам. Это не новый сигнал.
+                          {trade.sizingApprox && ' Объём и финансовый результат приблизительные.'}
                         </div>
                       )}
                       {trade.riskTooBig && (

@@ -9,6 +9,8 @@ export class TinkoffAPI {
   async request(endpoint, body = {}) {
     const response = await fetch(`${BASE_URL}${endpoint}`, {
       method: 'POST',
+      ...(endpoint.endsWith('/GetCandles') || endpoint.includes('InstrumentsService/') ?
+        { signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined, redirect: 'error' } : {}),
       headers: {
         'Authorization': `Bearer ${this.token}`,
         'Content-Type': 'application/json',

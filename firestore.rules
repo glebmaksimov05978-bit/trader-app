@@ -69,8 +69,9 @@ service cloud.firestore {
     // Radar: watchlist of tickers with a setup forming, before they become real trades
     match /radarItems/{itemId} {
       allow read: if ownsExisting();
-      allow create: if createsOwn();
-      allow update: if ownsExisting() && keepsOwner();
+      allow create: if createsOwn() && !request.resource.data.keys().hasAny(['robotCheck']);
+      allow update: if ownsExisting() && keepsOwner()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['robotCheck']);
       allow delete: if ownsExisting();
     }
 

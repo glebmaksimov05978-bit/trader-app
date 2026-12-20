@@ -24,6 +24,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import admin from 'firebase-admin';
+import { legacyOwner, personalFeed, issue } from '../lib/robotAccounts.mjs';
 import { failWith } from '../lib/quota.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -42,7 +43,7 @@ function esmify(src, extra = []) {
   fs.writeFileSync(out, t, 'utf8');
   return pathToFileURL(out).href;
 }
-fs.writeFileSync(path.join(tmp, 'tinkoff.js'), 'export class TinkoffAPI {}\nexport function moneyToFloat(){return 0;}\n');
+esmify(path.join(repoRoot, 'src/services/tinkoff.js'));
 for (const f of ['indicators', 'candlestickPatterns', 'patterns', 'marketContext', 'strategy', 'exitRules']) {
   esmify(path.join(repoRoot, `src/services/analytics/${f}.js`));
 }
@@ -154,15 +155,17 @@ async function applyPendingDecisions(db, uid, runState) {
         if (String(entry.tradeId).startsWith('P:')) {
           const ref = db.collection('paperTrades').doc(String(entry.tradeId).slice(2));
           const snap = await ref.get();
-          if (snap.exists) {
-            await ref.update({ decisions: admin.firestore.FieldValue.arrayUnion(decision) });
+          if (snap.exists && snap.data().uid === uid) {
+            await ref.update({ decisions: admin.firestore.FieldValue.arrayUnion(decision) }, { lastUpdateTime: snap.updateTime });
           } else {
             console.log(`[${uid}] бумажная сделка ${entry.tradeId} уже удалена — решение пропущено`);
           }
         } else {
-          await db.collection('trades').doc(entry.tradeId).set({
+          const ref = db.collection('trades').doc(entry.tradeId);
+          const snap = await ref.get();
+          if (snap.exists && snap.data().uid === uid) await ref.update({
             decisions: admin.firestore.FieldValue.arrayUnion(decision),
-          }, { merge: true });
+          }, { lastUpdateTime: snap.updateTime });
         }
       }
       await cfKv(`/values/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -186,7 +189,7 @@ function indexAtOrBefore(candles, date) {
   return found;
 }
 
-async function checkTrade(db, uid, trade, prefs, sentMap) {
+async function checkTrade(db, uid, trade, prefs, sentMap, profile) {
   const openedAt = trade.openDate || trade.openedAt || trade.entryDate;
   if (!openedAt || !trade.ticker || !trade.entryPrice) return [];
 
@@ -195,10 +198,10 @@ async function checkTrade(db, uid, trade, prefs, sentMap) {
     ticker: trade.ticker,
     instrumentType: trade.instrumentType || 'stock',
     toDate: new Date(),
-    timeframe,
+    timeframe, tinkoffToken: personalFeed(profile, timeframe), includeCurrent: true,
     lookbackDays: 120,
   });
-  if (!candles?.length) return [];
+  if (!candles?.length) throw Error('нет свечей');
 
   const entryIndex = indexAtOrBefore(candles, openedAt);
   if (entryIndex < 1 || entryIndex >= candles.length - 1) return [];
@@ -243,8 +246,8 @@ async function main() {
     return;
   }
   const db = initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (!uids.length) throw new Error('Нет ALERT_UIDS');
+  const uids = [legacyOwner()].filter(Boolean);
+  if (!uids.length) throw Error('Укажите отдельного владельца привязки Telegram');
 
   for (const uid of uids) {
     const profileSnap = await db.collection('users').doc(uid).get();
@@ -280,7 +283,7 @@ async function main() {
     console.log(`[${uid}] открытых сделок: ${snap.size}`);
 
     for (const doc of snap.docs) {
-      const trade = { id: doc.id, ...doc.data() };
+      const trade = { ...doc.data(), id: doc.id };
       if ((runState.snooze[trade.id] || 0) > Date.now()) {
         console.log(`[${uid}] ${trade.ticker}: тихий режим до ${new Date(runState.snooze[trade.id]).toLocaleTimeString('ru-RU')}`);
         continue;
@@ -294,9 +297,11 @@ async function main() {
         continue;
       }
       try {
-        await checkTrade(db, uid, trade, prefs, sentMap);
+        const own = profile.strategies?.find(s => s.id === trade.entryStrategyId);
+        await checkTrade(db, uid, trade, { ...prefs, exitRules: own?.exitRules || prefs.exitRules }, sentMap, profile);
       } catch (e) {
-        console.error(`[${uid}] ${trade.ticker}: ${e.message}`);
+        process.exitCode = 1;
+        console.error('Ошибка проверки позиции', issue(e));
       }
     }
 

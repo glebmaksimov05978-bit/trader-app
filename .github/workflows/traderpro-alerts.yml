@@ -47,10 +47,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       # Ворота: два-три будильника бьют в :00/:15/:30/:45 почти одновременно, и запускалось ДВА одинаковых прохода подряд — второй
       # ничего нового не делал, но заново читал базу. Бесплатный тариф Firebase даёт 50 000 чтений в сутки; дубли вдвое ускоряли
@@ -66,8 +68,15 @@ jobs:
 
       # @resvg/resvg-js — рисует PNG-картинку графика для сообщения о входе (без него сообщение
       # просто уходит текстом). Шрифт с кириллицей для подписей на картинке — DejaVu.
-      - name: Установить firebase-admin, рисовалку графиков и сборщик PDF
+      - name: Проверка источника котировок
+        id: market
         if: steps.gate.outputs.skip != 'true'
+        run: |
+          node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs ||
+            node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs
+
+      - name: Установить firebase-admin, рисовалку графиков и сборщик PDF
+        if: always() && steps.gate.outputs.skip != 'true'
         run: |
           # Все пакеты ставятся одной командой (npm --no-save убирает «лишние» пакеты прошлой установки).
           # Не встала рисовалка — ставим без неё (картинок не будет); не встал pdfmake — только firebase-admin (отчёты по расписанию
@@ -79,7 +88,7 @@ jobs:
       # Сторож: если в торговое время давно не было запусков от будильников — предупреждение в Telegram.
       - name: Сторож будильников
         timeout-minutes: 2
-        if: always() && steps.gate.outputs.skip != 'true'
+        if: always() && steps.gate.outputs.skip != 'true' && github.event.inputs.paper_dry != 'true'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -88,7 +97,7 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
-        run: node scripts/alerts/watchdog.mjs
+        run: node --import ./scripts/lib/moexTls.mjs scripts/alerts/watchdog.mjs > /dev/null 2>&1
 
       # Утренняя сводка в Telegram (стоит В НАЧАЛЕ задания: она дешёвая, а длинные шаги ниже раньше упирались в лимит времени и до неё не доходили) — один раз в сутки при первом проходе после 8:00 МСК
       # (час и выключатель — в Настройках). Отметка «сегодня слали» хранится в профиле, поэтому три
@@ -104,9 +113,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/alerts/morningDigest.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/alerts/morningDigest.mjs --dry > /dev/null 2>&1
           else
-            node scripts/alerts/morningDigest.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/alerts/morningDigest.mjs > /dev/null 2>&1
           fi
 
       # Отчёты по расписанию: PDF за выбранный период файлом в Telegram, на почту (SMTP_*) и/или в MAX (MAX_*) — на выбор для каждого
@@ -132,14 +141,14 @@ jobs:
           MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/reports/runScheduledReports.mjs --dry --out report_dry
+            node --import ./scripts/lib/moexTls.mjs scripts/reports/runScheduledReports.mjs --dry --out report_dry > /dev/null 2>&1
           else
-            node scripts/reports/runScheduledReports.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/reports/runScheduledReports.mjs > /dev/null 2>&1
           fi
 
       - name: Проверить позиции и отправить уведомления
         timeout-minutes: 6
-        if: always() && steps.gate.outputs.skip != 'true'
+        if: always() && steps.gate.outputs.skip != 'true' && github.event.inputs.paper_dry != 'true' && steps.market.outcome == 'success'
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -149,22 +158,22 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
           FORCE_CHECK: ${{ github.event.inputs.force }}
-        run: node scripts/alerts/runAlerts.mjs
+        run: node --import ./scripts/lib/moexTls.mjs scripts/alerts/runAlerts.mjs > /dev/null 2>&1
 
       # Второй робот: обходит радар и открывает бумажные сделки. Отдельным шагом в том же
       # задании, а не отдельным workflow — так GitHub поднимает окружение (checkout +
       # установка firebase-admin) один раз на оба, а не дважды, и расход минут не удваивается.
       #
-      # continue-on-error намеренно: робот уведомлений только что починили после того, как
-      # он не работал вообще ни разу, и новый непроверенный шаг не должен иметь возможности
-      # уронить его вместе с собой.
+
+
+
       #
       # При ручном запуске по умолчанию идёт сухой прогон: показывает, что открылось бы, и
       # ничего не пишет в базу. По расписанию работает по-настоящему.
       - name: Бумажные сделки по радару
         timeout-minutes: 9
-        if: always() && steps.gate.outputs.skip != 'true'
-        continue-on-error: true
+        if: always() && steps.gate.outputs.skip != 'true' && steps.market.outcome == 'success'
+        continue-on-error: false
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
@@ -178,9 +187,9 @@ jobs:
         # явным "true", что и стоит по умолчанию у кнопки ручного запуска.
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/paper/runPaperTrades.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/runPaperTrades.mjs --dry > /dev/null 2>&1
           else
-            node scripts/paper/runPaperTrades.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/runPaperTrades.mjs > /dev/null 2>&1
           fi
 
       # Третий робот: ведёт уже открытые бумажные сделки и закрывает их сам — по стопу и
@@ -192,8 +201,8 @@ jobs:
       # условие — «появился ли новый бар», и вне торгов оно само ничего не делает.
       - name: Ведение бумажных сделок
         timeout-minutes: 6
-        if: always() && steps.gate.outputs.skip != 'true'
-        continue-on-error: true
+        if: always() && steps.gate.outputs.skip != 'true' && steps.market.outcome == 'success'
+        continue-on-error: false
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
@@ -201,9 +210,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/paper/managePaperTrades.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/managePaperTrades.mjs --dry > /dev/null 2>&1
           else
-            node scripts/paper/managePaperTrades.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/managePaperTrades.mjs > /dev/null 2>&1
           fi
 
       # Четвёртый шаг: снимок состояния для меню в Telegram (один за проход: ранний второй снимок убран — он перечитывал всю историю дважды) (сделки, бумажные, радар, статус
@@ -211,7 +220,7 @@ jobs:
       # идёт ПОСЛЕ остальных, чтобы в снимок попали свежие итоги этого прохода.
       - name: Снимок для меню Telegram
         timeout-minutes: 3
-        if: always() && steps.gate.outputs.skip != 'true'
+        if: always() && steps.gate.outputs.skip != 'true' && github.event.inputs.paper_dry != 'true'
         continue-on-error: true
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -220,14 +229,14 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
-        run: node scripts/telegram/writeSnapshot.mjs
+        run: node --import ./scripts/lib/moexTls.mjs scripts/telegram/writeSnapshot.mjs > /dev/null 2>&1
 
       # Пятый шаг: автоочистка радара — истёкший фьючерс заменяется на «корень» (он сам переходит
       # на новый контракт), несуществующие инструменты убираются, об этом приходит сообщение.
       # Отключается в профиле (alertPrefs.radarAutoCleanup = false). Любой сбой безвреден.
       - name: Автоочистка радара
         timeout-minutes: 3
-        if: always() && steps.gate.outputs.skip != 'true'
+        if: always() && steps.gate.outputs.skip != 'true' && steps.market.outcome == 'success'
         continue-on-error: true
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -236,9 +245,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/radar/cleanupRadar.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/radar/cleanupRadar.mjs --dry > /dev/null 2>&1
           else
-            node scripts/radar/cleanupRadar.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/radar/cleanupRadar.mjs > /dev/null 2>&1
           fi
 
       # ГО и параметры фьючерсов: раз в час (сам пропускает свежее) подтягивает ГО/цену/шаг/экспирацию по фьючерсам из радара и позиций,
@@ -259,9 +268,9 @@ jobs:
           RELAY_KEY: ${{ secrets.RELAY_KEY }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/futures/syncMargins.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/futures/syncMargins.mjs --dry > /dev/null 2>&1
           else
-            node scripts/futures/syncMargins.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/futures/syncMargins.mjs > /dev/null 2>&1
           fi
 
       # Шестой шаг: переносит в Журнал сделки, исполненные кнопками в Telegram (закрытие и открытие
@@ -281,9 +290,9 @@ jobs:
           CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/telegram/applyFills.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/telegram/applyFills.mjs --dry > /dev/null 2>&1
           else
-            node scripts/telegram/applyFills.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/telegram/applyFills.mjs > /dev/null 2>&1
           fi
 
       # Седьмой шаг: отметки ВАШИХ действий. Читает позиции в Т-Банке (только чтение, через
@@ -305,7 +314,9 @@ jobs:
           RELAY_KEY: ${{ secrets.RELAY_KEY }}
         run: |
           if [ "${{ github.event.inputs.paper_dry }}" = "true" ]; then
-            node scripts/paper/syncActions.mjs --dry
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/syncActions.mjs --dry > /dev/null 2>&1
           else
-            node scripts/paper/syncActions.mjs
+            node --import ./scripts/lib/moexTls.mjs scripts/paper/syncActions.mjs > /dev/null 2>&1
           fi
+
+

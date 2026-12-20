@@ -9,6 +9,7 @@
 // Флаги: --dry — собрать PDF и показать, что ушло бы, но ничего не отправлять и не записывать (--out <папка> — сложить PDF туда);
 //        --force — слать все включённые расписания независимо от дня и часа (для проверки).
 // Модули приложения (src/…) нужны в виде ESM с расширениями .js — копируются во временную папку с сохранением структуры.
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -180,7 +181,7 @@ async function main() {
   const outDir = outIdx > 0 ? process.argv[outIdx + 1] : null;
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
   if (!raw) throw new Error('Нет FIREBASE_SERVICE_ACCOUNT');
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const uids = [legacyOwner()].filter(Boolean);
   if (!uids.length) throw new Error('Нет ALERT_UIDS');
   const admin = (await import('firebase-admin')).default;
   admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });

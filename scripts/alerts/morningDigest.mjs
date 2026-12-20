@@ -10,6 +10,7 @@
 //
 // Флаги: --dry — только показать текст, ничего не отправлять и не записывать;
 //        --force — игнорировать час и «уже слали» (для проверки).
+import { legacyOwner } from '../lib/robotAccounts.mjs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -163,7 +164,7 @@ async function main() {
   const DRY = process.argv.includes('--dry');
   const FORCE = process.argv.includes('--force');
   const db = initFirebase();
-  const uids = (process.env.ALERT_UIDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const uids = [legacyOwner()].filter(Boolean);
   if (!uids.length) throw new Error('Нет ALERT_UIDS');
   const nowMs = Date.now();
 

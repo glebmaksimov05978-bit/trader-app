@@ -1,24 +1,16 @@
 // src/components/dashboard/Dashboard.js
-import { userLevelsForChart } from '../../services/chartDrawings';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { getUserTrades, calcStats, buildEquityCurve } from '../../services/trades';
 import { computeWeeklyHabits, detectPnlByInstrumentType, MIN_SAMPLE } from '../../services/analytics/insightsEngine';
-import { getRadarItems } from '../../services/radar';
-import { fetchDailyCandles } from '../../services/marketData/candles';
-import { computeIndicatorsAtEntry } from '../../services/analytics/indicators';
-import { computePatternsAtEntry } from '../../services/analytics/patterns';
-import { computeMarketContextAtEntry } from '../../services/analytics/marketContext';
-import { evaluateStrategy, getActiveStrategy } from '../../services/analytics/strategy';
-import { useRadarLive } from '../../context/RadarLiveContext';
+import { getActiveStrategy } from '../../services/analytics/strategy';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, Cell
 } from 'recharts';
 import { formatNumber } from '../../utils/calculator';
 import { formatCurrency, formatPercent, tradesWord } from '../../utils/money';
-import toast from 'react-hot-toast';
 
 import Icon from '../shared/Icon';
 const INSTRUMENT_LABELS = { stock: 'Акции', future: 'Фьючерсы', currency: 'Валюта' };
@@ -43,10 +35,6 @@ function KpiCard({ className, front, onInfo }) {
   );
 }
 
-// Радар убран с Дашборда (решение владельца, 2026-11-16): он живёт в Сопровождении, а здесь занимал место и путал.
-// Блок оставлен выключенным флагом, а не вырезан: его код делит состояние с остальной страницей.
-const SHOW_RADAR_ON_DASHBOARD = false;
-
 export default function Dashboard() {
   const { user, userProfile } = useAuth();
   const activeStrategy = getActiveStrategy(userProfile);
@@ -55,18 +43,7 @@ export default function Dashboard() {
   const [equity, setEquity] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showFullReport, setShowFullReport] = useState(false);
-  const [radarItems, setRadarItems] = useState([]);
-  // Радар по умолчанию свёрнут: при длинном списке инструментов он занимал полэкрана. Выбор запоминается.
-  const [radarOpen, setRadarOpen] = useState(() => { try { return localStorage.getItem('dash_radar_open') === '1'; } catch { return false; } });
-  const toggleRadar = () => setRadarOpen((v) => { const n = !v; try { localStorage.setItem('dash_radar_open', n ? '1' : '0'); } catch { /* не критично */ } return n; });
-  const [radarState, setRadarState] = useState({}); // itemId -> { loading, result, error } — on-demand "Проверить" clicks only
   const [infoModal, setInfoModal] = useState(null); // { title, body } for the KPI card ⓘ modal
-  // Live polling itself lives in RadarLiveProvider (mounted in AppLayout, above the
-  // router) so it survives navigating away from this page — see that file's own
-  // comment for why. This component just reads the shared state and merges it into
-  // what it renders.
-  const { radarLive, setRadarLive, radarUpdatedAt, radarResults } = useRadarLive();
-
   useEffect(() => {
     if (!user) return;
     getUserTrades(user.uid).then((t) => {
@@ -77,47 +54,6 @@ export default function Dashboard() {
       setLoading(false);
     });
   }, [user, userProfile]);
-
-  useEffect(() => {
-    if (!user) return;
-    getRadarItems(user.uid).then(setRadarItems);
-  }, [user]);
-
-  // On-demand check for the per-ticker "Проверить" button — separate from the Live
-  // polling that now lives in RadarLiveProvider (runs regardless of whether this
-  // component is even mounted, see that file's comment).
-  const checkRadarItem = async (item) => {
-    setRadarState((s) => ({ ...s, [item.id]: { loading: true, result: null, error: null } }));
-    try {
-      const now = new Date();
-      const candles = await fetchDailyCandles({
-        ticker: item.ticker,
-        instrumentType: item.instrumentType || 'stock',
-        toDate: now,
-        tinkoffToken: userProfile?.tinkoffToken,
-        // Радар silently always used D1 — a condition set up with an intraday chart in
-        // mind could look "failed" purely from checking the wrong horizon (real user
-        // report: "0 из 1", turned out to be this, not a broken condition). Falls back
-        // to D1 for radar items added before this field existed.
-        timeframe: item.timeframe || undefined,
-      });
-      const indicators = computeIndicatorsAtEntry(candles, now);
-      const patterns = computePatternsAtEntry(candles, now);
-      const marketContext = computeMarketContextAtEntry(candles, now);
-      if (!indicators) throw new Error('Нет исторических свечей по этому тикеру');
-      const result = activeStrategy?.conditions?.length
-        ? evaluateStrategy(activeStrategy, {
-          indicators, patterns, marketContext, plan: {},
-          userLevels: userLevelsForChart(userProfile, item.ticker, item.timeframe || 'D1', candles),
-        })
-        : null;
-      setRadarState((s) => ({ ...s, [item.id]: { loading: false, result, error: null } }));
-      return result;
-    } catch (e) {
-      setRadarState((s) => ({ ...s, [item.id]: { loading: false, result: null, error: e.message || 'Не удалось загрузить данные' } }));
-      return null;
-    }
-  };
 
   const deposit = userProfile?.depositSize ?? 0;
   // Real user report (2026-08-17): the pre-anchor segment of the equity curve is
@@ -366,111 +302,6 @@ export default function Dashboard() {
         </div>
 
       </div>
-
-      {/* Radar widget — quick strategy-checklist read on watched tickers, computed live
-          and only on demand (button per ticker), never automatically on page load */}
-      {SHOW_RADAR_ON_DASHBOARD && radarItems.length > 0 && (
-        <div className="card" style={{marginBottom: 24}}>
-          <div className="section-title" style={{alignItems:'center', marginBottom: radarOpen ? 16 : 0}}>
-            <button
-              type="button"
-              onClick={toggleRadar}
-              aria-expanded={radarOpen}
-              style={{display:'inline-flex', alignItems:'center', gap:8, background:'none', border:'none', color:'inherit', font:'inherit', cursor:'pointer', padding:0}}
-            >
-              <div className="section-title-icon"><Icon name="radar" size={15} /></div>
-              Радар
-              <span style={{fontWeight:500, fontSize:12, color:'var(--text-muted)'}}>
-                {radarItems.length}{(() => {
-                  const hot = radarItems.filter((it) => {
-                    const r = (radarState[it.id] || radarResults?.[it.id])?.result;
-                    return r?.total && (r.passed / r.total) * 100 >= (activeStrategy?.readinessThreshold ?? 100);
-                  }).length;
-                  return hot > 0 ? ` · готово к входу: ${hot}` : '';
-                })()}
-              </span>
-              <Icon name={radarOpen ? 'chevronUp' : 'chevronDown'} size={15} style={{color:'var(--text-muted)'}} />
-            </button>
-            {radarOpen && (!activeStrategy?.conditions?.length ? (
-              <span style={{fontWeight:400, fontSize:12, color:'var(--text-muted)', marginLeft:8}}>
-                стратегия не настроена — <a href="/strategies" style={{color:'var(--accent-primary)'}}>задать в Стратегиях</a>
-              </span>
-            ) : (
-              <button
-                onClick={() => setRadarLive((v) => !v)}
-                title={radarLive ? 'Остановить автопроверку' : 'Проверять все тикеры каждые 5 минут и уведомлять, когда условия стратегии сойдутся (пока открыта вкладка)'}
-                style={{
-                  marginLeft:10, padding:'4px 10px', borderRadius:8, cursor:'pointer',
-                  border:`1px solid ${radarLive ? 'var(--red)' : 'var(--border-medium)'}`,
-                  background: radarLive ? 'rgba(239,68,68,0.12)' : 'transparent',
-                  color: radarLive ? 'var(--red)' : 'var(--text-secondary)',
-                  fontFamily:'inherit', fontSize:12, fontWeight:600,
-                }}
-              >
-                {radarLive ? 'Live' : 'Live'}
-              </button>
-            ))}
-            {radarOpen && radarLive && radarUpdatedAt && (
-              <span style={{fontWeight:400, fontSize:11, color:'var(--green)', marginLeft:8}}>
-                обновлено в {radarUpdatedAt.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'})}
-              </span>
-            )}
-          </div>
-          {radarOpen && radarLive && (
-            <div className="text-xs text-muted" style={{marginBottom:10}}>
-              Автопроверка каждые 5 минут, пока открыта эта вкладка. Уведомление придёт, когда
-              процент выполненных условий по тикеру достигнет порога готовности из вашей стратегии
-              {activeStrategy?.readinessThreshold == null && ' (порог не задан — уведомим при 100%)'}
-            </div>
-          )}
-          {radarOpen && (<>
-          {/* Список — со своей прокруткой и видимым ползунком: при 30+ инструментах он не растягивает страницу. */}
-          <div className="flex flex-col gap-2 scroll-box" style={{maxHeight: 360, overflowY: 'auto', paddingRight: 4}}>
-            {radarItems.map((item) => {
-              // A manual "Проверить" click always wins if it's in flight or just
-              // finished — otherwise fall back to whatever Live polling last found for
-              // this ticker, so turning Live on actually updates the list here too
-              // without needing a click.
-              const st = radarState[item.id] || radarResults?.[item.id];
-              const pct = st?.result?.total ? Math.round((st.result.passed / st.result.total) * 100) : null;
-              const color = pct == null ? undefined : pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--gold)' : 'var(--red)';
-              return (
-                <div key={item.id} className="flex justify-between items-center" style={{padding:'8px 12px', background:'var(--bg-surface-2)', borderRadius:10}}>
-                  <div className="flex gap-2" style={{alignItems:'center'}}>
-                    <span style={{fontWeight:600}}>{item.ticker}</span>
-                    {item.note && <span className="text-muted" style={{fontSize:12}}>{item.note}</span>}
-                  </div>
-                  {st?.loading ? (
-                    <div className="spinner" style={{width:14,height:14}}/>
-                  ) : st?.error ? (
-                    <span style={{fontSize:12, color:'var(--red)'}}>{st.error}</span>
-                  ) : st?.result && st.result.total > 0 ? (
-                    <span style={{fontWeight:700, color}}>{st.result.passed} из {st.result.total}</span>
-                  ) : st?.result ? (
-                    // total===0 means every condition came back "нет данных" (na) — not
-                    // "0 failed". Displaying it as "0 из 0" read as a total failure
-                    // instead of "nothing could be checked" (real user report: looked
-                    // like a bug). Common real cause: near_support/near_resistance find
-                    // no swing levels for this ticker/timeframe/history combo at all.
-                    <span className="text-muted" style={{fontSize:12}} title="Ни одно условие стратегии не удалось посчитать для этого тикера на выбранном таймфрейме — например, не нашлось уровней поддержки/сопротивления в истории.">
-                      нет данных для проверки
-                    </span>
-                  ) : st && !st.loading && !st.error ? (
-                    <span className="text-muted" style={{fontSize:12}}>
-                      нужно сначала написать или выбрать готовую стратегию в разделе{' '}
-                      <a href="/strategies" style={{color:'var(--accent-primary)'}}>Стратегии</a>
-                    </span>
-                  ) : (
-                    <button className="btn btn-ghost btn-sm" style={{fontSize:12}} onClick={() => checkRadarItem(item)}>Проверить</button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <a href="/journal" style={{display:'inline-block', marginTop:10, fontSize:12, color:'var(--accent-primary)'}}>Все тикеры в Журнале →</a>
-          </>)}
-        </div>
-      )}
 
       {/* Weekly habits — top money-significant conclusions from the deterministic engine */}
       <div className="card" style={{marginBottom: 24}}>

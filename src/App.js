@@ -30,22 +30,13 @@ function ProtectedRoute({ children }) {
   if (!isEmailVerified && !TRUSTED_UIDS.includes(user.uid)) {
     return <EmailNotVerifiedPage />;
   }
-  return children;
+  return <React.Fragment key={user.uid}>{children}</React.Fragment>;
 }
 
 function AdminRoute({ children }) {
   const { isAdmin, loading } = useAuth();
   if (loading) return <LoadingScreen />;
   if (!isAdmin) return <Navigate to="/" replace />;
-  return children;
-}
-
-// Бэктест — внутренний инструмент, пока не для клиентов (см. решение "сначала своя
-// калибровка, потом клиентский UI"). Открыт админам и доверенным аккаунтам.
-function TrustedRoute({ children }) {
-  const { user, isAdmin, loading } = useAuth();
-  if (loading) return <LoadingScreen />;
-  if (!isAdmin && !TRUSTED_UIDS.includes(user?.uid)) return <Navigate to="/" replace />;
   return children;
 }
 
@@ -77,7 +68,7 @@ function AppRoutes() {
         {/* «Стратегии» — мастерская правил: правила, проверка на истории, вживую. Старый адрес бэктеста ведёт сюда же. */}
         <Route path="strategies" element={<Strategies />} />
         <Route path="backtest" element={
-          <TrustedRoute><Navigate to="/strategies?tab=history" replace /></TrustedRoute>
+          <Navigate to="/strategies?tab=history" replace />
         } />
         {/* «Сопровождение» открыто всем — см. комментарий в constants/navItems.js:
             сама вкладка полезна с любой стратегией, а её части, завязанные на конкретные

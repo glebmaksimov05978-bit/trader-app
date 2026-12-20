@@ -49,7 +49,7 @@ export async function addRadarItem(uid, { ticker, instrumentType, note, timefram
 export async function getRadarItems(uid) {
   const q = query(collection(db, COLL), where('uid', '==', uid));
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 }
 
 export async function deleteRadarItem(id) {

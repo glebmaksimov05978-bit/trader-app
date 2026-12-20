@@ -41,9 +41,12 @@ export function isRobotNoteUseful(text) {
 const rubText = (n) => Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 0 });
 
 export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onItems }) {
-  const { user, userProfile } = useAuth();
+  const { user, userProfile, updateUserProfile } = useAuth();
+  const [savingAutomation, setSavingAutomation] = useState(false);
+
   const navigate = useNavigate();
-  const { radarLive, setRadarLive, radarUpdatedAt, radarResults } = useRadarLive() || {};
+  const { radarLive, setRadarLive, radarUpdatedAt, radarResults, checking, refresh, checkedItems, checkError } = useRadarLive() || {};
+  const [listError, setListError] = useState('');
   const [items, setItems] = useState([]);
   const futuresMargin = useFuturesMargin(
     items.some((i) => i.instrumentType === 'future'), user?.uid,
@@ -79,15 +82,23 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
   const load = () => {
     if (!user) return;
     getRadarItems(user.uid).then((rows) => {
+      setListError('');
       setItems(rows);
       onItems?.(rows);
       const keys = rows.map((it) => logoCacheKey({
         ticker: it.ticker, instrumentType: it.instrumentType, basicAsset: catalogEntry(it.ticker)?.basicAsset,
       }));
       getCachedLogos(keys).then(setLogos);
-    }).catch(() => setItems([]));
+    }).catch(() => setListError('Не удалось загрузить список радара.'));
   };
   useEffect(load, [user]);
+  useEffect(() => {
+    if (checkedItems) {
+      setListError('');
+      setItems((old) => old.map((it) => checkedItems.find((row) => row.id === it.id) || it));
+    }
+  }, [checkedItems]);
+  const hasRules = strategies.some((s) => s.conditions?.length);
 
   useEffect(() => {
     if (!user) { setPaperByTicker({}); return; }
@@ -176,11 +187,29 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
       title="Радар входа"
       badge={items.length}
       actions={(
-        <button className={`ck-radar-live ${radarLive ? 'on' : ''}`} onClick={() => setRadarLive?.(!radarLive)} title="Следить за списком автоматически">
+
+        <button type="button" disabled={!hasRules} aria-label="Автопроверка в браузере" aria-pressed={!!radarLive} className={`ck-radar-live ${radarLive ? 'on' : ''}`} onClick={() => setRadarLive?.(!radarLive)} title="Следить за списком автоматически">
           {radarLive ? '●' : '○'}
         </button>
       )}
     >
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={refresh}
+          disabled={checking || !items.length || !hasRules}>{checking ? 'Проверяем…' : 'Проверить сейчас'}</button>
+        <span className="ck-radar-sub" role="status">{checkError || listError || (!hasRules ? 'Добавьте условия стратегии' : 'Проверка в браузере без открытия сделок')}</span>
+      </div>
+      <label className="ck-radar-sub" style={{ display: 'block', marginBottom: 10 }}>
+        <input type="checkbox" checked={userProfile?.paperAutomation ?? items.some(it => !!it.robotCheck?.at)}
+          disabled={savingAutomation || !userProfile}
+          onChange={async event => {
+            const enabled = event.target.checked;
+            setSavingAutomation(true);
+            try { await updateUserProfile({ paperAutomation: enabled }); }
+            catch { toast.error('Не удалось изменить настройку робота'); }
+            finally { setSavingAutomation(false); }
+          }} /> Фоновая проверка и ведение бумажных сделок
+        <span style={{ display: 'block' }}>Реальные заявки не отправляются. При отключении ведение открытых бумажных позиций приостановится.</span>
+      </label>
       {/* Переключатель, КАКИЕ тикеры сейчас показывать в списке — не путать с «активной
           стратегией» профиля ниже (та ровно одна и используется для новых сделок).
           «Активная: Все» звучало так, будто у профиля вдруг стало много активных
@@ -209,7 +238,7 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
       </div>
       {radarUpdatedAt && (
         <div className="ck-radar-updated">
-          обновлено {radarUpdatedAt.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+          В браузере проверено {radarUpdatedAt.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
         </div>
       )}
 
@@ -259,7 +288,7 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
                   <div className="ck-radar-sub">
                     {res?.error ? res.error
                       : pct != null ? `${res.result.passed} из ${res.result.total} условий`
-                        : 'ждёт проверки'}
+                        : checking ? 'Идёт проверка в браузере…' : 'В браузере ещё не проверяли'}
                   </div>
                   {mv && (
                     <div className="ck-radar-sub ck-radar-margin" title={marginTitle(mv)}>
@@ -272,9 +301,9 @@ export default function RadarPanel({ filterId: filterIdProp, onFilterChange, onI
                       )}
                     </div>
                   )}
-                  {it.robotCheck?.text && isRobotNoteUseful(it.robotCheck.text) && (
+                  {it.robotCheck?.text && (
                     <div className="ck-radar-sub ck-radar-robot" title={`Робот, ${new Date(it.robotCheck.at).toLocaleString('ru-RU')}: ${it.robotCheck.text}`}>
-                      {new Date(it.robotCheck.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} · {it.robotCheck.text}
+                      Робот · {new Date(it.robotCheck.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · {it.robotCheck.text}
                     </div>
                   )}
                 </div>

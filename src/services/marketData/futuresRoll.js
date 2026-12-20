@@ -172,6 +172,8 @@ async function activeContractRows() {
   const rows = (json.securities?.data || []).map(([secid, asset, last]) => ({
     secid, asset, expiry: last ? new Date(`${last}T23:59:59+03:00`) : null,
   }));
+  if (!rows.length || !rows.every(row => typeof row.secid === 'string') || json.securities.columns?.[0] !== 'SECID')
+    throw new Error('MOEX вернула некорректный список контрактов');
   listCache = { at: Date.now(), rows };
   return rows;
 }

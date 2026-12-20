@@ -83,7 +83,7 @@ export async function getPaperTrades(uid) {
   const q = query(collection(db, COLL), where('uid', '==', uid));
   const snap = await getDocs(q);
   return snap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
+    .map((d) => ({ ...d.data(), id: d.id }))
     .sort((a, b) => openedAtMs(b) - openedAtMs(a));
 }
 

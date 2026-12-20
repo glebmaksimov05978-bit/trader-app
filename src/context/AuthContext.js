@@ -23,7 +23,11 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let generation = 0;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      const current = ++generation;
+      setLoading(true);
+      setUserProfile(null);
       if (firebaseUser) {
         setUser(firebaseUser);
         // При обрыве сети (нет DNS до Firestore) getDoc/setDoc падают с ошибкой — без
@@ -40,7 +44,7 @@ export function AuthProvider({ children }) {
               await setDoc(doc(db, 'users', firebaseUser.uid), { role: 'free' }, { merge: true });
               data.role = 'free';
             }
-            setUserProfile(data);
+            if (current === generation) setUserProfile(data);
           } else {
             const defaultProfile = {
               uid: firebaseUser.uid,
@@ -56,7 +60,7 @@ export function AuthProvider({ children }) {
               onboarding: { eligible: true },
             };
             await setDoc(doc(db, 'users', firebaseUser.uid), defaultProfile);
-            setUserProfile(defaultProfile);
+            if (current === generation) setUserProfile(defaultProfile);
           }
         } catch (e) {
           console.warn('Не удалось загрузить профиль (нет сети или Firestore недоступен):', e.message);
@@ -65,9 +69,9 @@ export function AuthProvider({ children }) {
         setUser(null);
         setUserProfile(null);
       }
-      setLoading(false);
+      if (current === generation) setLoading(false);
     });
-    return unsubscribe;
+    return () => { generation++; unsubscribe(); };
   }, []);
 
   const login = async (email, password) => {
@@ -168,7 +172,7 @@ export function AuthProvider({ children }) {
     if (!user) return;
     const ref = doc(db, 'users', user.uid);
     await setDoc(ref, data, { merge: true });
-    setUserProfile((prev) => ({ ...prev, ...data }));
+    if (auth.currentUser?.uid === user.uid) setUserProfile((prev) => ({ ...prev, ...data }));
   };
 
   const isAdmin = userProfile?.role === 'admin';
