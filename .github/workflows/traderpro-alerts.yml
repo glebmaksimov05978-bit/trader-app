@@ -178,6 +178,10 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
           FORCE_CHECK: ${{ github.event.inputs.force }}
+          # Только для владельца привязки. Запрашиваем параметры инструмента без заявок.
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          RELAY_URL_BACKUP: ${{ secrets.RELAY_URL_BACKUP }}
+          RELAY_KEY: ${{ secrets.RELAY_KEY }}
           # Без этих двух робот молча не отправит ничего: notifyPaper() выходит сразу,
           # если токена или чата нет — сделку он при этом всё равно запишет.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

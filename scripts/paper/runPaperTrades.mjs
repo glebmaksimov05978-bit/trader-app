@@ -371,6 +371,14 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
       marginPerContract: sizing.marginPerContract || null,
       marginSide: sizing.marginSide || null,
       marginSource: specs.marginSource || null,
+      // Захватить обе стороны и параметры ГО именно на момент живого входа.
+      ...(!replay ? { marginSnapshot: {
+        at: new Date().toISOString(), source: specs.marginSource || 'none',
+        buy: specs.initialMarginBuy || specs.initialMargin || null,
+        sell: specs.initialMarginSell || specs.initialMargin || null,
+        exchange: specs.initialMargin || null,
+        minStep: specs.minStep, minStepAmount: specs.minStepAmount,
+      } } : {}),
       leverageAtEntry: sizing.leverage || futuresLeverage(entryPrice * (sizing.rubPerPoint || 0), sizing.marginPerContract) || null,
     } : {}),
     status: 'open',
