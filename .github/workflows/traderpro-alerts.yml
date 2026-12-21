@@ -1,38 +1,48 @@
-name: Проверка восстановления бумажных сделок
+name: Контроль после восстановления
 on:
   workflow_dispatch:
-    inputs:
-      plan:
-        description: 'Контрольная сумма проверенного плана. Оставить пустой для просмотра.'
-        type: string
-        required: false
-        default: ''
 permissions:
   contents: read
-concurrency:
-  group: traderpro-robots
-  cancel-in-progress: false
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs || node --import ./scripts/lib/moexTls.mjs scripts/diagnostics/moexHealth.mjs
-      - run: |
-          npm install --prefix "$RUNNER_TEMP/runner" --ignore-scripts --no-audit --no-fund firebase-admin@12.7.0
-          ln -s "$RUNNER_TEMP/runner/node_modules" node_modules
-      - run: node --test scripts/paper/replay.test.mjs
-      - name: Сводка без персональных данных
+      - run: npm install --ignore-scripts --no-audit --no-fund firebase-admin@12.7.0
+      - name: Сверка состояния бумажного журнала без записи
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          APPROVED_PLAN: ${{ inputs.plan }}
           ALERT_UIDS: ${{ secrets.ALERT_UIDS }}
         run: |
-          node --import ./scripts/lib/moexTls.mjs scripts/paper/recovery.mjs 2>/dev/null | grep -E '^RECOVERY \{[a-zA-Z0-9":,{}_-]+\}$'
-        shell: bash
+          node --input-type=module - 2>/dev/null <<'NODE'
+          import admin from 'firebase-admin';
+          const ids=(process.env.ALERT_UIDS || '').split(',').map(s=>s.trim()).filter(Boolean);
+          if(ids.length!==1) throw Error('owner');
+          admin.initializeApp({credential:admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))});
+          const db=admin.firestore();
+          const docs=(await db.collection('paperTrades').where('uid','==',ids[0]).get()).docs;
+          const radar=await db.collection('radarItems').where('uid','==',ids[0]).get();
+          const snapshot=(await db.collection('futuresMargin').doc(ids[0]).get()).data() || {};
+          const records=Object.values(snapshot.items || {});
+          console.log('RECOVERY',JSON.stringify({marginAgeDays:Math.floor((Date.now()-Date.parse(snapshot.at))/86400000),
+            stored:records.length, viaBroker:records.filter(r=>r.src==='tbank').length,
+            previous:records.filter(r=>r.prevBuy!=null).length, historical:records.filter(r=>r.history).length}));
+          const fresh=radar.docs.map(d=>d.data().robotCheck).filter(c=>Date.parse(c?.at)>=Date.parse('2026-12-21T04:50:00Z'));
+          const newTrades=docs.filter(d=>d.data().createdAt?.toMillis?.()>=Date.parse('2026-12-21T04:50:00Z'));
+          const backup=await db.collection('users').doc(ids[0]).collection('paperRecovery').doc('iss-20261123-20261220').collection('records').get();
+          console.log('RECOVERY',JSON.stringify({fresh:fresh.length,errors:fresh.filter(c=>/ошибка проверки/i.test(c?.text)).length,
+            newestAgeMinutes:fresh.length?Math.round((Date.now()-Math.max(...fresh.map(c=>Date.parse(c.at))))/60000):null,
+            backups:backup.size,newLive:newTrades.length}));
+          const restored=docs.filter(d=>d.data().recoveryId);
+          const invalid=restored.filter(d=>{
+            const t=d.data();
+            const closed=(t.legs||[]).filter(l=>l.type==='close').reduce((n,l)=>n+Number(l.quantity),0);
+            return closed+Number(t.remainingVolume)!==Number(t.volume);
+          });
+          console.log('RECOVERY',JSON.stringify({total:docs.length,open:docs.filter(d=>['open','partial'].includes(d.data().status)).length,
+            restored:restored.length,invalid:invalid.length,radar:radar.size}));
+          if(invalid.length)process.exitCode=1;
+          NODE
