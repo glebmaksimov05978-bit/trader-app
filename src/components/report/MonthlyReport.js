@@ -171,7 +171,7 @@ export default function MonthlyReport() {
           <button className="btn btn-primary" onClick={() => setExportOpen(true)} data-tour="report-export">Выгрузить отчёт</button>
         </div>
       </div>
-      <ReportExportModal
+      <ReportExportModal uid={user?.uid}
         open={exportOpen} onClose={() => setExportOpen(false)}
         realTrades={realAll} paperTrades={paperAll} strategyList={strategyNames}
         defaultScope={scope} defaultStrategies={chosen}

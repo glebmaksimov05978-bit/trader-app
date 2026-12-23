@@ -1,10 +1,11 @@
+import { accountStorage } from '../../services/accountStorage';
 // Проверка окна «Выгрузить отчёт» (npm run test:smoke): открывается, показывает период и итог, выбор разделов и среза влияет
 // на модель, кнопки запускают сборку PDF/Word и скачивание. Сами библиотеки PDF/Word в тесте заменены заглушками.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+window.IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock('../../services/report/deviceZone', () => ({ deviceZone: jest.fn() }));
 jest.mock('react-hot-toast', () => { const t = jest.fn(); t.success = jest.fn(); t.error = jest.fn(); return { __esModule: true, default: t }; });
@@ -44,7 +45,7 @@ async function mount(props = {}) {
   host = document.createElement('div'); document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root.render(<ReportExportModal open onClose={onClose} realTrades={trades} paperTrades={[]} strategyList={[{ name: 'Пробой', count: 2 }, { name: 'Отскок', count: 1 }]}
+    root.render(<ReportExportModal uid="qa" open onClose={onClose} realTrades={trades} paperTrades={[]} strategyList={[{ name: 'Пробой', count: 2 }, { name: 'Отскок', count: 1 }]}
       defaultScope="real" defaultStrategies={[]} pageRange={null} {...props} />);
   });
 }
@@ -164,7 +165,7 @@ test('выбранные разделы запоминаются, Esc закры
   await change(document.body.querySelector('select[aria-label="Период"]'), 'last_90');
   await click(byText('Скачать PDF'));
   await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-  expect(JSON.parse(localStorage.getItem('tp_report_export_v1')).sections).toContain('trades');
+  expect(JSON.parse(accountStorage('qa', 'tp_report_export_v1').read()).sections).toContain('trades');
   act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
   expect(onClose).toHaveBeenCalled();
 });

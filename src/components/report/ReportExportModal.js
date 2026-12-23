@@ -1,3 +1,4 @@
+import { accountStorage } from '../../services/accountStorage';
 // src/components/report/ReportExportModal.js
 //
 // Окно «Выгрузить отчёт»: период, срез, стратегии и разделы — и кнопки «Скачать PDF» / «Скачать Word». Модель отчёта строится
@@ -17,17 +18,18 @@ import DatePicker from '../shared/DatePicker';
 import './ReportExport.css';
 
 const LS_KEY = 'tp_report_export_v1';
-const readPrefs = () => { try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}') || {}; } catch { return {}; } };
-const writePrefs = (p) => { try { localStorage.setItem(LS_KEY, JSON.stringify(p)); } catch { /* приватный режим */ } };
+const readPrefs = (uid) => { try { return JSON.parse(accountStorage(uid, LS_KEY).read() || '{}') || {}; } catch { return {}; } };
+const writePrefs = (uid, p) => { try { accountStorage(uid, LS_KEY).save(JSON.stringify(p)); } catch { /* приватный режим */ } };
 const tzOffset = () => -new Date().getTimezoneOffset();
 
 export default function ReportExportModal({
+  uid,
   open, onClose, realTrades = [], paperTrades = [], strategyList = [], defaultScope = 'real', defaultStrategies = [],
   profile = {}, legPnl = null, habitsFn = null, userName = '', pageRange = null, canSchedule = false, updateUserProfile = null,
 }) {
   // Вкладки «Скачать / По расписанию» больше нет: расписание — в Настройках → Уведомления.
   const tab = 'now';
-  const saved = useMemo(readPrefs, []);
+  const saved = useMemo(() => readPrefs(uid), [uid]);
   const [preset, setPreset] = useState(saved.preset || 'last_month');
   const [from, setFrom] = useState(saved.from || '');
   const [to, setTo] = useState(saved.to || '');
@@ -79,7 +81,7 @@ export default function ReportExportModal({
 
   const toggleSection = (id) => setSections((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   const toggleStrategy = (name) => setPicked((cur) => (cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]));
-  const remember = () => writePrefs({ preset: preset === 'page' ? 'last_month' : preset, from, to, sections });
+  const remember = () => writePrefs(uid, { preset: preset === 'page' ? 'last_month' : preset, from, to, sections });
 
   async function run(kind) {
     if (!model) return;

@@ -1,3 +1,4 @@
+import { accountStorage } from '../../services/accountStorage';
 // src/components/calculator/Calculator.js
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -79,8 +80,8 @@ function ResultRow({ label, value, color, large }) {
 // storage (not local) is deliberate: a draft should survive navigation, not a browser
 // restart days later with stale prices.
 const CALC_DRAFT_KEY = 'traderpro-calculator-draft';
-function loadCalcDraft() {
-  try { return JSON.parse(sessionStorage.getItem(CALC_DRAFT_KEY)) || null; } catch { return null; }
+function loadCalcDraft(uid) {
+  try { return JSON.parse(accountStorage(uid, CALC_DRAFT_KEY, true).read()) || null; } catch { return null; }
 }
 
 export default function Calculator() {
@@ -94,7 +95,7 @@ export default function Calculator() {
     const b = p.baskets.find((x) => x.strategyId === activeStrategy?.id);
     return b ? { sharePct: b.sharePct } : null;
   }, [userProfile, activeStrategy?.id]);
-  const draft = useRef(loadCalcDraft()).current;
+  const draft = useState(() => loadCalcDraft(user?.uid))[0];
   const [instrumentType, setInstrumentType] = useState(draft?.instrumentType || 'future');
   // Real user question 2026-08-17: "зачем MOEX если есть токен" — defaulting to
   // 'tinkoff' unconditionally meant a trader with NO token hit an avoidable "Введите
@@ -183,7 +184,7 @@ export default function Calculator() {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(CALC_DRAFT_KEY, JSON.stringify({
+      accountStorage(user?.uid, CALC_DRAFT_KEY, true).save(JSON.stringify({
         form, instrumentType, priceSource, orderType, manualContracts, forcedDir, stopIsSizingOnly, marginFromBroker,
         // Which ticker `form.entryPrice`/`stopLoss`/`takeProfit` actually belong to —
         // restored into loadedTickerRef below so a page reload doesn't forget it (see
@@ -196,7 +197,7 @@ export default function Calculator() {
       }));
     } catch { /* private mode/quota — черновик просто не сохранится */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, instrumentType, priceSource, orderType, manualContracts, forcedDir, resolvedTicker, stopIsSizingOnly, marginFromBroker]);
+  }, [form, instrumentType, priceSource, orderType, manualContracts, forcedDir, resolvedTicker, stopIsSizingOnly, marginFromBroker, user?.uid]);
   const [result, setResult] = useState(null);
   const [liveTrades, setLiveTrades] = useState([]); // for the "Депозит" default — see computeLiveBalance effect below
   const [instrumentInfo, setInstrumentInfo] = useState(null);
@@ -957,7 +958,7 @@ export default function Calculator() {
       // to outlive the plan actually being acted on. Leaving yesterday's ticker/SL/TP
       // sitting in the form after it's already a real trade in the journal read as the
       // app forgetting to clean up after itself (real user report).
-      try { sessionStorage.removeItem(CALC_DRAFT_KEY); } catch { /* ignore */ }
+      try { accountStorage(user?.uid, CALC_DRAFT_KEY, true).clear(); } catch { /* ignore */ }
       setForm(f => ({
         ...f, ticker: '', entryPrice: '', stopLoss: '', takeProfit: '',
         initialMargin: '', initialMarginBuy: '', initialMarginSell: '', minStep: '1', minStepAmount: '', lot: '1',
@@ -1765,7 +1766,7 @@ export default function Calculator() {
       )}
 
       {/* Модалка Т-Банк */}
-      <OrderModal
+      <OrderModal uid={user?.uid}
         open={showOrderModal}
         onClose={() => setShowOrderModal(false)}
         userProfile={userProfile}

@@ -1,3 +1,4 @@
+import { listSyncAccounts } from '../../services/positionSync';
 // src/components/settings/Settings.js
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
@@ -45,6 +46,7 @@ export default function Settings() {
   const [form, setForm] = useState({
     displayName: '',
     tinkoffToken: '',
+    tinkoffAccountId: '',
     depositSize: '',
     maxRiskPerTrade: '',
     dailyLossLimit: '',
@@ -79,6 +81,7 @@ export default function Settings() {
         ...f,
         displayName: userProfile.displayName || '',
         tinkoffToken: userProfile.tinkoffToken || '',
+        tinkoffAccountId: userProfile.tinkoffAccountId || '',
         depositSize: String(userProfile.depositSize ?? 0),
         maxRiskPerTrade: String(userProfile.maxRiskPerTrade || 1),
         dailyLossLimit: String(userProfile.dailyLossLimit || 3),
@@ -130,7 +133,8 @@ export default function Settings() {
     try {
       await updateUserProfile({
         displayName: form.displayName,
-        tinkoffToken: form.tinkoffToken,
+        tinkoffToken: form.tinkoffToken.trim(),
+        tinkoffAccountId: form.tinkoffAccountId,
         depositSize: parseFloat(form.depositSize),
         maxRiskPerTrade: parseFloat(form.maxRiskPerTrade),
         dailyLossLimit: parseFloat(form.dailyLossLimit),
@@ -262,7 +266,10 @@ export default function Settings() {
                 data-lpignore="true"
                 data-1p-ignore="true"
                 value={form.tinkoffToken}
-                onChange={e => set('tinkoffToken', e.target.value)}
+                onChange={e => {
+                  const value = e.target.value;
+                  setForm(f => ({ ...f, tinkoffToken: value, tinkoffAccountId: '' }));
+                }}
                 placeholder="t.xxx..."
                 style={{paddingRight:44, WebkitTextSecurity: showToken ? 'none' : 'disc', textSecurity: showToken ? 'none' : 'disc'}}
               />
@@ -276,6 +283,8 @@ export default function Settings() {
             </div>
             <div className="input-hint">Токен хранится в вашем профиле Firestore, не передаётся третьим лицам</div>
           </div>
+          <SyncAccountPicker token={form.tinkoffToken.trim()} value={form.tinkoffAccountId}
+            onChange={id => set('tinkoffAccountId', id)} />
         </div>
         </>)}
 
@@ -805,6 +814,44 @@ function TariffCard({ tariffId, onChange, onSave, saving, turnover }) {
       <button className="btn btn-secondary btn-sm" style={{marginTop:12}} onClick={onSave} disabled={saving}>
         {saving ? 'Сохранение...' : 'Сохранить тариф'}
       </button>
+    </div>
+  );
+}
+
+function SyncAccountPicker({ token, value, onChange }) {
+  const [accounts, setAccounts] = useState([]);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    let active = true;
+    setAccounts([]);
+    if (!token) {
+      setMessage('Укажите токен с доступом на чтение.');
+      return;
+    }
+    setMessage('Загружаем счета…');
+    const timer = setTimeout(async () => {
+      try {
+        const list = await listSyncAccounts(token);
+        if (!active) return;
+        setAccounts(list);
+        setMessage(list.length ? '' : 'Нет открытых счетов с доступом по этому токену.');
+      } catch {
+        if (active) setMessage('Не удалось получить счета. Проверьте подключение и доступ токена.');
+      }
+    }, 500);
+    return () => { active = false; clearTimeout(timer); };
+  }, [token]);
+
+  return (
+    <div className="input-group" style={{marginTop:16}}>
+      <label className="input-label" htmlFor="sync-account">Счёт для сверки с Т-Банком</label>
+      <select className="input" id="sync-account" value={value}
+        disabled={!accounts.length} onChange={e => onChange(e.target.value)}>
+        <option value="">{accounts.length === 1 ? 'Автоматически — единственный счёт' : 'Выберите счёт'}</option>
+        {value && !accounts.some(a => a.id === value) && <option value={value} disabled>Сохранённый счёт недоступен</option>}
+        {accounts.map(a => <option key={a.id} value={a.id}>{a.name || 'Счёт'} ···{a.id.slice(-4)}</option>)}
+      </select>
+      <div className="input-hint" role="status">{message || 'Для сделок без привязки к счёту. Заявки из приложения сверяются по исходному счёту. Нажмите «Сохранить все настройки».'}</div>
     </div>
   );
 }

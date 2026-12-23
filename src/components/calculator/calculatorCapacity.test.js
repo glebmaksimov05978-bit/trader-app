@@ -1,3 +1,4 @@
+import { accountStorage } from '../../services/accountStorage';
 // Калькулятор, фьючерс: сразу после выбора контракта (до ввода стопа) видно, сколько можно купить на мои деньги в каждую сторону, и плечо.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -49,7 +50,7 @@ Element.prototype.scrollIntoView = jest.fn();
 const Calculator = require('./Calculator').default;
 
 async function mount(draft) {
-  try { sessionStorage.setItem('traderpro-calculator-draft', JSON.stringify(draft)); } catch { /* нет хранилища */ }
+  try { accountStorage('qa', 'traderpro-calculator-draft', true).save(JSON.stringify(draft)); } catch { /* нет хранилища */ }
   const host = document.createElement('div');
   document.body.innerHTML = '';
   document.body.appendChild(host);

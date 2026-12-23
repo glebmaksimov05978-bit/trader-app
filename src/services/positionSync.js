@@ -13,20 +13,21 @@
 //    не дублировать расчёты между Калькулятором и кабиной.
 import { TinkoffAPI } from './tinkoff';
 
-/**
- * Какой счёт спрашивать. Профиль хранит только токен (id счёта до сих пор нигде не
- * заводился), поэтому: сохранённый id → единственный счёт → внятная ошибка с просьбой
- * выбрать, если счетов несколько. Молча брать первый из нескольких нельзя: операции
- * уедут не с того счёта, а трейдер этого не заметит.
- */
-export async function resolveAccountId({ token, profile }) {
+export async function listSyncAccounts(token) {
+  const list = await new TinkoffAPI(token).getAccounts();
+  return list.filter(a => a.id && a.status !== 'ACCOUNT_STATUS_CLOSED');
+}
+
+// Операции заявки принадлежат конкретному счёту, даже если пользователь
+// позже выбрал другой счёт для импорта и записей без привязки.
+export async function resolveAccountId({ token, profile, trade }) {
+  const bound = tradeAccount(trade);
+  if (bound) return bound;
   if (profile?.tinkoffAccountId) return profile.tinkoffAccountId;
-  const accounts = (await new TinkoffAPI(token).getAccounts())
-    .filter((a) => a.status !== 'ACCOUNT_STATUS_CLOSED');
-  if (accounts.length === 0) throw new Error('У токена нет доступных счетов');
+  const accounts = await listSyncAccounts(token);
+  if (!accounts.length) throw new Error('У токена нет доступных счетов');
   if (accounts.length === 1) return accounts[0].id;
-  const names = accounts.map((a) => `${a.name || a.id}`).join(', ');
-  throw new Error(`Счетов несколько (${names}) — выберите нужный в Настройках`);
+  throw new Error('Несколько счетов. Откройте Настройки → Подключения → Счёт для сверки с Т-Банком.');
 }
 
 // Сторона операции, которой сделка ОТКРЫВАЕТСЯ, и та, которой закрывается.
@@ -134,4 +135,54 @@ export function compareWithPortfolio(trade, positions) {
     message: `В журнале ${journalRemaining}, у брокера ${brokerQty}`,
     brokerQuantity: brokerQty,
   };
+}
+
+
+// Счёт, указанный при выставлении заявки, имеет приоритет над настройками.
+function tradeAccount(trade) {
+  return trade?.orderAccountId || trade?.pendingOrder?.accountId || trade?.brokerAccountId;
+}
+
+// Только чтение. Одна загрузка портфеля на счёт независимо от числа строк.
+// Отсутствие позиции не даёт ни цены, ни даты продажи.
+export async function inspectJournalPositions({ trades, token, defaultAccount, fetchPositions = fetchOpenPositions }) {
+  const groups = new Map();
+  const notes = new Map();
+  for (const trade of trades) {
+    if (!['open', 'partial'].includes(trade.status) || !trade.ticker) continue;
+    const id = tradeAccount(trade) || defaultAccount;
+    if (!id) continue;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(trade);
+  }
+  for (const [accountId, rows] of groups) {
+    try {
+      const positions = await fetchPositions({ token, accountId });
+      for (const row of rows) {
+        const ticker = row.ticker.toUpperCase();
+        const matches = positions.filter(p => row.figi && p.figi
+          ? row.figi === p.figi : p.ticker?.toUpperCase() === ticker);
+        if (!matches.length) {
+          const unknown = positions.some(p => !p.ticker && !(row.figi && p.figi));
+          notes.set(row.id, unknown ? 'Проверьте операции по инструменту' : 'В портфеле позиции нет. Сверьте операции');
+          continue;
+        }
+        const position = matches[0];
+        if (matches.length > 1 || rows.filter(t => t.ticker.toUpperCase() === ticker).length > 1) {
+          notes.set(row.id, 'Несколько позиций. Сверьте операции');
+          continue;
+        }
+        const lot = row.instrumentType === 'future' ? 1 : Number(row.lot);
+        const remaining = Number(row.remainingVolume ?? row.volume);
+        if (position.direction !== row.direction || (lot > 0 && Math.abs(position.quantity) !== remaining * lot)) {
+          notes.set(row.id, 'Портфель расходится с журналом. Сверьте операции');
+        } else if (!(lot > 0)) {
+          notes.set(row.id, 'В портфеле ' + position.quantity + ' шт.');
+        }
+      }
+    } catch {
+      for (const row of rows) notes.set(row.id, 'Сверка портфеля недоступна');
+    }
+  }
+  return notes;
 }

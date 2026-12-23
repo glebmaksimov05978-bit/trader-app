@@ -1,3 +1,4 @@
+import { accountStorage } from '../../services/accountStorage';
 // src/components/calculator/OrderModal.js
 //
 // Подтверждение заявки. Единственное окно в приложении, после которого тратятся
@@ -23,7 +24,7 @@ const money = (v) => (v == null ? '—' : `${Math.round(v).toLocaleString('ru-RU
 const LAST_ACCOUNT_KEY = 'traderpro_last_order_account';
 
 export default function OrderModal({
-  open, onClose, onPlaced, userProfile, intent, accounts,
+  uid, open, onClose, onPlaced, userProfile, intent, accounts,
   // Заголовок и пояснение подстраиваются под контекст: одно и то же окно используется
   // и для открытия («Купить сразу» в Калькуляторе), и для закрытия («Зафиксировать» в
   // Сопровождении) — трейдер явно просил, чтобы было видно разницу, а не одно и то же
@@ -49,12 +50,12 @@ export default function OrderModal({
     // Счёт по умолчанию: тот, что выбирали в прошлый раз, если он всё ещё среди
     // доступных, иначе — единственный счёт (если он один), иначе трейдер выбирает сам.
     let saved = null;
-    try { saved = localStorage.getItem(LAST_ACCOUNT_KEY); } catch { /* приватный режим и т.п. */ }
+    try { saved = accountStorage(uid, LAST_ACCOUNT_KEY).read(); } catch { /* приватный режим и т.п. */ }
     const list = accounts || [];
     const initial = list.find((a) => a.id === saved)?.id
       || (list.length === 1 ? list[0].id : null);
     setAccountId(initial);
-  }, [open, accounts]);
+  }, [open, accounts, uid]);
 
   // У этого токена больше одного счёта, и пока трейдер не выбрал — отправлять некуда.
   // Сухой прогон в этом случае не запускаем: спрашивать сервер, куда уйдёт заявка, когда
@@ -95,7 +96,7 @@ export default function OrderModal({
     setSending(false);
     if (res.ok) {
       setResult(res.order);
-      try { localStorage.setItem(LAST_ACCOUNT_KEY, accountId); } catch { /* не критично */ }
+      try { accountStorage(uid, LAST_ACCOUNT_KEY).save(accountId); } catch { /* не критично */ }
       onPlaced?.(res);
     } else {
       setError(res.error);

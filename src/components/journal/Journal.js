@@ -1,9 +1,10 @@
+import { accountStorage } from '../../services/accountStorage';
 // src/components/journal/Journal.js
 import React, { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { getUserTrades, addTrade, updateTrade, deleteTrade, calcStats, resolveOpenedAt, resolveClosedAt } from '../../services/trades';
-import { fetchTradeLegs, resolveAccountId } from '../../services/positionSync';
+import { fetchTradeLegs, resolveAccountId, inspectJournalPositions } from '../../services/positionSync';
 import { formatNumber } from '../../utils/calculator';
 import { formatCurrency, formatPercent, formatPrice } from '../../utils/money';
 import { fetchMarketPrice } from '../../services/marketData/lastPrice';
@@ -117,6 +118,25 @@ export default function Journal() {
   }, [user]);
 
   useEffect(() => { load(); }, [load]);
+
+  const [brokerNotes, setBrokerNotes] = useState(new Map());
+  const syncToken = userProfile?.tinkoffToken;
+  const defaultAccount = userProfile?.tinkoffAccountId;
+  useEffect(() => {
+    setBrokerNotes(new Map());
+    if (!syncToken || !trades.length) return;
+    let active = true;
+    let timer;
+    const check = async () => {
+      if (!document.hidden) {
+        const notes = await inspectJournalPositions({ trades, token: syncToken, defaultAccount });
+        if (active) setBrokerNotes(notes);
+      }
+      if (active) timer = setTimeout(check, 5 * 60 * 1000);
+    };
+    check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [trades, syncToken, defaultAccount]);
 
   // Логотипы — общий кэш на всех трейдеров, см. services/marketData/instrumentLogos.js.
   // Ключ у фьючерса — базовый актив, если он известен из встроенного каталога, чтобы
@@ -266,7 +286,7 @@ export default function Journal() {
     }
     setSyncingId(trade.id);
     try {
-      const accountId = await resolveAccountId({ token, profile: userProfile });
+      const accountId = await resolveAccountId({ token, profile: userProfile, trade });
       const res = await fetchTradeLegs({
         token, accountId, trade, openedAt: resolveOpenedAt(trade),
       });
@@ -284,6 +304,21 @@ export default function Journal() {
         return;
       }
       const closedIso = sum.closedAt ? new Date(sum.closedAt).toISOString() : null;
+      let balance = 0;
+      for (let i = 0; i < sum.legs.length; i++) {
+        const leg = sum.legs[i];
+        balance += leg.type === 'open' ? leg.quantity : -leg.quantity;
+        if (balance < 0 || (balance === 0 && i < sum.legs.length - 1)) {
+          toast.error('Обнаружены разные сделки или разворот позиции. Проверьте операции через импорт отчёта.');
+          return;
+        }
+      }
+      const result = closedIso
+        ? 'Закрытие ' + new Date(closedIso).toLocaleString('ru-RU') + ', средняя цена выхода ' + sum.exitPrice
+        : 'Остаток ' + sum.remainingVolume + ' из ' + sum.volume;
+      if (!window.confirm([trade.ticker + ' · счёт …' + accountId.slice(-4),
+        'Операций ' + sum.legs.length + ', первая ' + new Date(sum.legs[0].timestampUtc).toLocaleString('ru-RU'),
+        result, 'Заменить операции этой записи журнала? Заявка брокеру не отправляется.'].join('\n'))) return;
       await updateTrade(trade.id, {
         legs: sum.legs,
         volume: sum.volume,
@@ -321,7 +356,7 @@ export default function Journal() {
       const accountId = await resolveAccountId({ token, profile: userProfile });
       const plan = await fetchVmSyncPlan({ api: new TinkoffAPI(token), accountId, trades });
       for (const u of plan.updates) await updateTrade(u.id, u.patch);
-      try { localStorage.setItem('tp.vmSyncAt', String(Date.now())); } catch { /* не страшно */ }
+      try { accountStorage(user?.uid, 'tp.vmSyncAt').save(String(Date.now())); } catch { /* не страшно */ }
       const changed = plan.updates.filter((u) => u.patch.brokerAdjustment);
       const total = changed.reduce((s, u) => s + u.patch.brokerAdjustment, 0);
       const pending = plan.report.filter((r) => !r.applied && r.reason);
@@ -345,11 +380,11 @@ export default function Journal() {
     const ripe = vmSyncCandidates(trades).some((t) => Date.now() - new Date(t.closedAt || t.closeDate).getTime() > 86400000);
     if (!ripe) return;
     let last = 0;
-    try { last = Number(localStorage.getItem('tp.vmSyncAt')) || 0; } catch { /* нет хранилища */ }
+    try { last = Number(accountStorage(user?.uid, 'tp.vmSyncAt').read()) || 0; } catch { /* нет хранилища */ }
     if (Date.now() - last < 12 * 3600000) return;
     runVmSync(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, trades.length]);
+  }, [loading, trades.length, user?.uid]);
 
   // Сама логика закрытия — в services/tradeClose.js, общая с Сопровождением (закрытие
   // настоящей заявкой брокеру). Здесь только чтение полей формы и текст уведомления.
@@ -854,6 +889,8 @@ export default function Journal() {
                           </button>
                         )}
                         {(trade.status === 'open' || trade.status === 'partial') && userProfile?.tinkoffToken && (
+                          <>
+                          {brokerNotes.has(trade.id) && <small className="text-secondary">{brokerNotes.get(trade.id)}</small>}
                           <button
                             className="btn btn-ghost btn-sm"
                             style={{width:'100%', padding:'5px 0', fontSize:10, whiteSpace:'nowrap'}}
@@ -863,6 +900,7 @@ export default function Journal() {
                           >
                             {syncingId === trade.id ? '…' : '⇩ Из Т-Банка'}
                           </button>
+                          </>
                         )}
                       </div>
                     </td>

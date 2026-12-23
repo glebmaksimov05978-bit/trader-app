@@ -1,3 +1,4 @@
+import { accountStorage } from '../../services/accountStorage';
 // src/components/strategies/SetupBuilder.js
 //
 // «Мой сетап» — конструктор правил генератора стратегий (шаг 2, раздел 18 паспорта приложения). Человек собирает
@@ -21,14 +22,14 @@ import { rubText } from '../../services/leverageMath';
 import './SetupBuilder.css';
 
 const DRAFT_KEY = 'tp.setupDraft.v1';
-const readDraft = () => {
+const readDraft = (uid) => {
   try {
-    const raw = window.localStorage.getItem(DRAFT_KEY);
+    const raw = accountStorage(uid, DRAFT_KEY).read();
     const s = raw ? JSON.parse(raw) : null;
     return s && s.version === 1 && s.entry ? s : null;
   } catch { return null; }
 };
-const writeDraft = (s) => { try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify(s)); } catch { /* приватный режим */ } };
+const writeDraft = (uid, s) => { try { accountStorage(uid, DRAFT_KEY).save(JSON.stringify(s)); } catch { /* приватный режим */ } };
 
 const PARAM_LABELS = { period: 'период', smooth: 'сглаживание', signal: 'сигнальная', fast: 'быстрая', slow: 'медленная', k: 'ширина σ', bars: 'свечей', mult: 'множитель', type: 'средняя', level: 'уровень' };
 const GROUPS = [...new Set(Object.values(FEATURES).map((f) => f.group))];
@@ -387,8 +388,8 @@ function JournalCheck({ spec, uid, token, valid }) {
 }
 
 export default function SetupBuilder({ user, userProfile }) {
-  const [spec, setSpec] = useState(() => readDraft() || specFromPreset('bounce'));
-  useEffect(() => { writeDraft(spec); }, [spec]);
+  const [spec, setSpec] = useState(() => readDraft(user?.uid) || specFromPreset('bounce'));
+  useEffect(() => { writeDraft(user?.uid, spec); }, [spec, user?.uid]);
   const problems = useMemo(() => validateSpec(spec), [spec]);
   const errors = problems.filter((p) => p.level === 'error');
   const general = problems.filter((p) => !p.condId);

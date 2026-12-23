@@ -13,7 +13,7 @@ import { fetchActiveFutureCard, resolveFuturesSpecFromMoex, fetchStockLot } from
 import { runBacktest, buildMarketRegimeFilter } from '../../services/backtest/engine';
 import { getStrategies, getActiveStrategy, CONDITION_CATALOG } from '../../services/analytics/strategy';
 import { defaultExitRules } from '../../services/analytics/exitRules';
-import { backtestPageCache as cache } from '../../services/backtest/pageStateCache';
+import { getBacktestPageCache } from '../../services/backtest/pageStateCache';
 import { computeIndicatorsAtEntry } from '../../services/analytics/indicators';
 import { computePatternsAtEntry } from '../../services/analytics/patterns';
 import { computeMarketContextAtEntry } from '../../services/analytics/marketContext';
@@ -47,7 +47,8 @@ function StatCard({ label, value, tone }) {
 
 // embedded — страница показана вкладкой «История» в разделе «Стратегии»: без собственного заголовка.
 export default function Backtest({ embedded = false }) {
-  const { userProfile } = useAuth();
+  const { userProfile, user } = useAuth();
+  const cache = getBacktestPageCache(user?.uid);
   const strategies = getStrategies(userProfile);
   const activeStrategy = getActiveStrategy(userProfile);
 

@@ -2082,7 +2082,7 @@ export default function Cockpit() {
           {/* Заявка на закрытие — тот же OrderModal, что и «Купить сразу», развёрнутый
               в обратную сторону (продажа для лонга, покупка для шорта). closeOrder
               задаётся кнопками выше; закрывается сбросом в null. */}
-          <OrderModal
+          <OrderModal uid={user?.uid}
             open={!!closeOrder}
             onClose={() => setCloseOrder(null)}
             userProfile={userProfile}
@@ -2104,7 +2104,7 @@ export default function Cockpit() {
               всё наоборот). Цена подставляется ТЕКУЩАЯ с графика, а не та, по которой
               вошла бумажная сделка: та могла быть вчера, и лимитная заявка по ней просто
               повисла бы, ничего не исполнив. */}
-          <OrderModal
+          <OrderModal uid={user?.uid}
             open={!!repeatOrder}
             onClose={() => setRepeatOrder(null)}
             userProfile={userProfile}

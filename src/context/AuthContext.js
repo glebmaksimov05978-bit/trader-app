@@ -1,3 +1,5 @@
+import { resetBrokerMarginCache } from '../services/marketData/brokerMarginClient';
+import { resetBacktestPageCache } from '../services/backtest/pageStateCache';
 // src/context/AuthContext.js
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
@@ -25,6 +27,8 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     let generation = 0;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      resetBacktestPageCache();
+      resetBrokerMarginCache();
       const current = ++generation;
       setLoading(true);
       setUserProfile(null);
