@@ -156,11 +156,11 @@ export default function Backtest({ embedded = false }) {
         toast.success(`Лот: ${lot}`);
       } else {
         let card = await fetchActiveFutureCard(ticker.trim().toUpperCase());
-        if (!card) {
+        if (!card?.minPriceIncrementAmount) {
           // Expired/inactive series — same fallback Journal already uses, tick size/value
           // is a property of the contract TYPE, not the specific expiry.
           const fallback = await resolveFuturesSpecFromMoex(ticker.trim().toUpperCase());
-          if (fallback) card = { ...fallback, initialMargin: null, lot: null };
+          if (fallback) card = { ...card, ...fallback };
         }
         if (!card) { toast.error('Не нашёл спецификацию на бирже — введи вручную'); return; }
         // NOT setting `lot` here — real bug, caught live: MOEX's LOTVOLUME for a futures

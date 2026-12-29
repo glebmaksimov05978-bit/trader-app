@@ -91,7 +91,7 @@ const metaUrl = esmify(path.join(repoRoot, 'src/services/analytics/strategyMeta.
 const { userLevelsForChart } = await import(esmify(path.join(repoRoot, 'src/services/chartDrawings.js')));
 const { paperStrategyIdsFor, timeframeFor, captionOf, strategiesForItem, strategyForItem } = await import(metaUrl);
 // ГО из Т-Банка (отдельно на покупку и на продажу) — чистый разбор ответа брокера, без зависимостей.
-const { parseBrokerFutureSpec, futuresLeverage } = await import(esmify(path.join(repoRoot, 'src/services/marketData/brokerMargin.js')));
+const { completeFutureMargin, findExactFuture, parseBrokerFutureSpec, futuresLeverage } = await import(esmify(path.join(repoRoot, 'src/services/marketData/brokerMargin.js')));
 const ordersUrl = pathToFileURL(path.join(repoRoot, 'workers/telegram-webhook/src/orders.js')).href;
 
 const DRY = process.argv.includes('--dry');
@@ -153,20 +153,9 @@ async function brokerFutureMargin(ticker) {
   try {
     const { tinkoff } = await import(ordersUrl);
     const env = { RELAY_URL: process.env.RELAY_URL, RELAY_URL_BACKUP: process.env.RELAY_URL_BACKUP, RELAY_KEY: process.env.RELAY_KEY };
-    const data = await tinkoff(env, 'InstrumentsService/FutureBy', { idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'SPBFUT', id: ticker });
-    res = parseBrokerFutureSpec(data?.instrument);
-    // В ответе FutureBy ГО может не быть — тогда отдельный метод GetFuturesMargin (если посредник его уже
-    // разрешает; старая версия посредника ответит «метод не разрешён» — это не ошибка робота).
-    if ((!res?.initialMarginBuy || !res?.initialMarginSell || !res?.minStep || !res?.minStepAmount)
-      && (data?.instrument?.uid || data?.instrument?.figi)) {
-      try {
-        const m = await tinkoff(env, 'InstrumentsService/GetFuturesMargin', { instrumentId: data.instrument.uid || data.instrument.figi });
-        const extra = parseBrokerFutureSpec(m);
-        if (extra) res = { ...res, ...Object.fromEntries(Object.entries(extra).filter(([, value]) => value > 0)) };
-      } catch (e2) {
-        console.error(`GetFuturesMargin по ${ticker} недоступен: ${e2.message}`);
-      }
-    }
+    const request = (method, body) => tinkoff(env, method, body);
+    const instrument = await findExactFuture(request, ticker);
+    res = parseBrokerFutureSpec(await completeFutureMargin(request, instrument));
   } catch (e) {
     console.error(`ГО из Т-Банка по ${ticker} не получено: ${e.message}`);
   }
@@ -176,8 +165,10 @@ async function brokerFutureMargin(ticker) {
 
 async function loadSpecs(ticker, instrumentType, allowRelay = false) {
   if (instrumentType === 'future') {
-    const card = await fetchActiveFutureCard(ticker);
-    const broker = allowRelay ? await brokerFutureMargin(ticker) : null;
+    const [card, broker] = await Promise.all([
+      fetchActiveFutureCard(ticker),
+      allowRelay ? brokerFutureMargin(ticker) : null,
+    ]);
     if (!card) {
       return {
         lot: broker?.lot || 1, minStep: broker?.minStep || 0,
@@ -333,10 +324,14 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   if (!replay) {
     for (const condition of strategy.conditions || []) {
       if (!condition.enabled || (condition.direction && condition.direction !== 'both' && condition.direction !== direction)) continue;
-      if (!['max_risk_percent', 'max_margin_usage'].includes(condition.id)) continue;
-      const value = Number(condition.param ?? (condition.id === 'max_risk_percent' ? 1 : 30));
+      const defaults = { max_risk_percent: 1, max_margin_usage: 30, min_rr: 2 };
+      if (!Object.hasOwn(defaults, condition.id)) continue;
+      const minimum = condition.id === 'min_rr';
+      const value = Number(condition.param ?? defaults[condition.id]);
       if (!Number.isFinite(value) || value <= 0) return { skipped: 'некорректный лимит стратегии' };
-      limits.set(condition.id, Math.min(value, limits.get(condition.id) ?? Infinity));
+      limits.set(condition.id, minimum
+        ? Math.max(value, limits.get(condition.id) ?? 0)
+        : Math.min(value, limits.get(condition.id) ?? Infinity));
     }
   }
   const riskLimit = Math.min(Number(profile.maxRiskPerTrade) || 1, limits.get('max_risk_percent') ?? Infinity);
@@ -353,6 +348,10 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
     maxMarginPercent: marginLimit,
     instrumentType,
   });
+  const requiredRR = limits.get('min_rr');
+  if (requiredRR != null && (!sizing?.rrValid || !(sizing.rr >= requiredRR))) {
+    return { skipped: `сигнал есть, но R:R ${takePrice && sizing?.rrValid ? sizing.rr : 'не рассчитан'} при минимуме ${requiredRR}` };
+  }
   // По правилам риска объём вполне может выйти нулевым: дорогой инструмент + широкий стоп
   // + небольшой депозит. Для НАСТОЯЩЕЙ торговли это честный отказ — денег на такую позицию
   // действительно нет, и округление вниз тут защита, а не придирка.
@@ -364,7 +363,19 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   // объёмом в 1 контракт и пометить, что реально войти в него было бы нельзя.
   const ignoreRiskSizing = profile.alertPrefs?.paperIgnoreRiskSizing === true;
   const riskTooBig = !sizing || !(sizing.contracts > 0);
-  if (riskTooBig && (!ignoreRiskSizing || limits.size > 0)) return { skipped: 'объём получился нулевым' };
+  if (riskTooBig && (!ignoreRiskSizing || limits.size > 0)) {
+    if (!sizing) return { skipped: 'сигнал есть, но для расчёта одного лота нужны положительный капитал и лимит риска' };
+    const reasons = [];
+    const rub = (amount) => `${amount.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ₽`;
+    if (sizing.contractsByRisk === 0) {
+      const riskPerLot = (Math.abs(entryPrice - sizingStopPrice) + (entryPrice + sizingStopPrice) * commRate) * sizing.rubPerPoint;
+      reasons.push(`риск одного лота ${rub(riskPerLot)} при лимите ${rub(sizing.riskAmount)}`);
+    }
+    const reserve = instrumentType === 'future' ? sizing.marginPerContract : entryPrice * specs.lot;
+    const marginBudget = capital * marginLimit / 100;
+    if (reserve > marginBudget) reasons.push(`на один лот нужно ${rub(reserve)} при лимите загрузки ${rub(marginBudget)}`);
+    return { skipped: `сигнал есть, вход пропущен: ${reasons.join('; ') || 'лимит допускает 0 лотов'}` };
+  }
   const volume = riskTooBig ? 1 : sizing.contracts;
 
   // Что именно сошлось и при каких значениях индикаторов — запоминаем в сделке (раньше оставался только счёт «5 из 8»).
@@ -391,7 +402,7 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
     minStep: specs.minStep,
     minStepAmount: specs.minStepAmount,
     commissionRate: commRate,
-    ...(!replay ? { paperExitVersion: 2, depositSize: capital > 0 ? capital : null } : {}),
+    ...(!replay ? { paperExitVersion: 3, paperExitRules: rules, depositSize: capital > 0 ? capital : null } : {}),
     // ГО, по которому считался объём: на контракт, стороны сделки, откуда взято (Т-Банк / биржа / нет)
     // и плечо. ГО у брокера меняется, поэтому на момент входа оно запоминается в самой сделке.
     ...(instrumentType === 'future' && sizing ? {

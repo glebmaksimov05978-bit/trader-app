@@ -24,7 +24,7 @@ export function resetBrokerMarginCache() { cache = { token: '', items: new Map()
 async function fetchOne(api, secid) {
   let raw = await api.getFutureByTicker(secid);
   if (!raw) return null;
-  raw = await api.withFuturesMargin(raw);
+  raw = await api.withFuturesMargin(raw, { requireTick: false });
   return parseBrokerFutureMargin(raw);
 }
 

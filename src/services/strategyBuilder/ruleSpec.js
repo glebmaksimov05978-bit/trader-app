@@ -205,13 +205,14 @@ export function validateSpec(spec) {
   const err = (text, condId) => out.push({ level: 'error', text, condId });
   const warn = (text, condId) => out.push({ level: 'warn', text, condId });
   if (!spec || typeof spec !== 'object') return [{ level: 'error', text: 'Стратегия пустая' }];
+  if (spec.version !== SPEC_VERSION) err('Версия стратегии не поддерживается');
   if (!TIMEFRAME_MINUTES[spec.timeframe]) err(`Неизвестный таймфрейм «${spec.timeframe}»`);
   if (!INSTRUMENT_CLASSES[spec.instrumentClass]) err(`Неизвестный класс инструментов «${spec.instrumentClass}»`);
   else if (!INSTRUMENT_CLASSES[spec.instrumentClass].testable) warn(`${INSTRUMENT_CLASSES[spec.instrumentClass].label} на истории по графику не проверяем — только бумажная торговля`);
   if (!['long', 'short', 'both'].includes(spec.direction)) err('Направление должно быть «лонг», «шорт» или «оба»');
   if (spec.character && !CHARACTERS[spec.character]) err(`Неизвестный характер «${spec.character}»`);
   if (!num(spec.tolerancePct) || spec.tolerancePct < 0 || spec.tolerancePct > 50) err('Допуск должен быть от 0 до 50%');
-  const conds = spec.entry?.conditions || [];
+  const conds = Array.isArray(spec.entry?.conditions) ? spec.entry.conditions : [];
   if (!conds.length) err('Нет ни одного условия входа');
   const ids = new Set();
   for (const c of conds) {
@@ -232,7 +233,15 @@ export function validateSpec(spec) {
     } else if (c.op === 'rising' || c.op === 'falling') {
       if (!Number.isInteger(c.n) || c.n < 1 || c.n > 50) err('«Растёт/падает»: укажите число свечей от 1 до 50', c.id);
     } else if (c.right) {
-      if (!FEATURES[c.right.id]) err(`Неизвестный признак справа «${c.right.id}»`, c.id);
+      const rightFeature = FEATURES[c.right.id];
+      if (!rightFeature) err(`Неизвестный признак справа «${c.right.id}»`, c.id);
+      else {
+        const rightTf = c.right.tf || spec.timeframe;
+        if (!TIMEFRAME_MINUTES[rightTf]) err(`Неизвестный таймфрейм справа «${rightTf}»`, c.id);
+        else if (TIMEFRAME_MINUTES[rightTf] < TIMEFRAME_MINUTES[spec.timeframe]) err('Таймфрейм справа меньше таймфрейма стратегии', c.id);
+        if (rightFeature.intradayOnly && rightTf === 'D1') err(`${rightFeature.label} справа считается только внутри дня`, c.id);
+        if (rightFeature.kind === 'distance' && !DISTANCE_UNITS[c.right.unit]) err(`${rightFeature.label} справа: выберите единицу — % или ATR`, c.id);
+      }
     } else if (!num(c.value)) err(`${f.label}: укажите число`, c.id);
     if (f.range && num(c.value) && !c.right && (c.value < f.range[0] || c.value > f.range[1])) {
       warn(`${f.label}: значение ${c.value} вне диапазона ${f.range[0]}–${f.range[1]} — условие не выполнится никогда или всегда`, c.id);
@@ -243,7 +252,7 @@ export function validateSpec(spec) {
     if (f.historical === false) warn(`${f.label}: истории нет — стратегия будет только для бумажной торговли`, c.id);
   }
   if (spec.entry?.mode === 'score') {
-    const total = conds.reduce((s, c) => s + (c.weight ?? 1), 0);
+    const total = conds.reduce((s, c) => s + (c?.weight ?? 1), 0);
     if (!num(spec.entry.minScore) || spec.entry.minScore <= 0) err('Режим «баллы»: укажите, со скольких баллов входить');
     else if (spec.entry.minScore > total) err(`Порог ${spec.entry.minScore} больше суммы всех баллов (${total}) — вход невозможен`);
   } else if (spec.entry?.mode !== 'all') err('Режим входа: «все условия» или «баллы»');

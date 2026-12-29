@@ -36,7 +36,7 @@ export class TinkoffAPI {
         classCode: 'SPBFUT',
         id: ticker,
       });
-      if (data.instrument) return data.instrument;
+      if (data.instrument?.ticker?.toUpperCase() === ticker.toUpperCase()) return data.instrument;
     } catch {
       // Falls through to FindInstrument below.
     }
@@ -45,38 +45,40 @@ export class TinkoffAPI {
       const data = await this.request('/tinkoff.public.invest.api.contract.v1.InstrumentsService/FindInstrument', {
         query: ticker.toUpperCase(),
         instrumentKind: 'INSTRUMENT_TYPE_FUTURES',
-        apiTradeAvailableFlag: true,
       });
-      const instruments = data.instruments || [];
-      const exact = instruments.find(i => i.ticker?.toUpperCase() === ticker.toUpperCase());
-      const match = exact || instruments[0];
+      const match = data.instruments?.find(i => i.ticker?.toUpperCase() === ticker.toUpperCase() && (i.uid || i.figi));
       if (!match) return null;
       const full = await this.request('/tinkoff.public.invest.api.contract.v1.InstrumentsService/FutureBy', {
-        idType: 'INSTRUMENT_ID_TYPE_FIGI',
-        id: match.figi,
+        idType: match.uid ? 'INSTRUMENT_ID_TYPE_UID' : 'INSTRUMENT_ID_TYPE_FIGI',
+        id: match.uid || match.figi,
       });
-      return full.instrument || match;
+      return full.instrument?.ticker?.toUpperCase() === ticker.toUpperCase() ? full.instrument : null;
     } catch {
       return null;
     }
   }
 
   // ГО фьючерса у Т-Банка есть не во всех ответах FutureBy (и не всегда актуально) — отдельный метод
-  // GetFuturesMargin отдаёт именно ГО на покупку и продажу. Дополняем инструмент, только если ГО в нём
-  // нет совсем; при любой ошибке возвращаем инструмент как есть (ГО тогда можно ввести руками).
-  async withFuturesMargin(instrument) {
-    if (!instrument) return instrument;
-    if (moneyToFloat(instrument.initialMarginOnBuy) > 0 || moneyToFloat(instrument.initialMarginOnSell) > 0) return instrument;
+  // GetFuturesMargin дополняет обе стороны ГО и пару «шаг цены / стоимость шага».
+  async withFuturesMargin(instrument, { requireTick = true } = {}) {
+    if (!(instrument?.uid || instrument?.figi)) return instrument;
+    const positive = (v) => moneyToFloat(v) > 0;
+    const fields = ['initialMarginOnBuy', 'initialMarginOnSell', 'minPriceIncrement', 'minPriceIncrementAmount'];
+    const expected = requireTick ? fields : fields.slice(0, 2);
+    if (expected.every((field) => positive(instrument[field]))) return instrument;
     try {
       const m = await this.request('/tinkoff.public.invest.api.contract.v1.InstrumentsService/GetFuturesMargin', {
         instrumentId: instrument.uid || instrument.figi,
       });
-      return {
-        ...instrument,
-        initialMarginOnBuy: m.initialMarginOnBuy ?? instrument.initialMarginOnBuy,
-        initialMarginOnSell: m.initialMarginOnSell ?? instrument.initialMarginOnSell,
-        minPriceIncrementAmount: instrument.minPriceIncrementAmount ?? m.minPriceIncrementAmount,
-      };
+      const updated = { ...instrument };
+      for (const field of fields.slice(0, 2)) if (positive(m[field])) updated[field] = m[field];
+      if (positive(m.minPriceIncrement) && positive(m.minPriceIncrementAmount)) {
+        updated.minPriceIncrement = m.minPriceIncrement;
+        updated.minPriceIncrementAmount = m.minPriceIncrementAmount;
+      } else if (positive(m.minPriceIncrementAmount) && positive(instrument.minPriceIncrement) && !positive(instrument.minPriceIncrementAmount)) {
+        updated.minPriceIncrementAmount = m.minPriceIncrementAmount;
+      }
+      return updated;
     } catch {
       return instrument;
     }

@@ -131,6 +131,18 @@ const atrArgs = { ...lossArgs, rules: atrRules, trade: { ...lossArgs.trade, entr
 check('ATR из снимка входа активирует выход', planPaperUpdate(atrArgs).patch?.status, (v) => v === 'closed');
 check('Без ATR сохраняется прежний порог', planPaperUpdate({ ...atrArgs, trade: lossArgs.trade }).patch, (v) => !v);
 
+const exitBars = [...history, bar(61, 99, 99.3, 98.8, 99), bar(62, 99, 99.3, 98.8, 99), bar(63, 99, 99.3, 98.8, 99)];
+const exitRules = { ...lossRules, lossCutMaxTimes: 3 };
+const smallTrade = { ...lossArgs.trade, volume: 3, remainingVolume: 3, paperExitVersion: 3 };
+const smallArgs = { ...lossArgs, trade: smallTrade, rules: exitRules, candles: exitBars.slice(0, -1) };
+const reduced = planPaperUpdate(smallArgs);
+check('Из трёх лотов два частичных выхода оставляют один на финал', reduced.patch?.legs.map(l => l.quantity), (v) => JSON.stringify(v) === '[1,1]');
+check('Пропущенная ступень не съедает остаток', reduced.patch?.remainingVolume, (v) => v === 1);
+const settled = planPaperUpdate({ ...smallArgs, trade: { ...smallTrade, ...reduced.patch }, candles: exitBars });
+check('Полный выход закрывает последний лот, без повторных фиксаций', settled.patch?.legs.map(l => l.quantity), (v) => JSON.stringify(v) === '[1,1,1]');
+check('Повторный проход закрытой трёхлотовой позиции ничего не меняет', planPaperUpdate({ ...smallArgs, trade: { ...smallTrade, ...settled.patch }, candles: exitBars }).patch, (v) => !v);
+check('Один лот дожидается полного выхода', planPaperUpdate({ ...smallArgs, trade: { ...smallTrade, volume: 1, remainingVolume: 1 } }).patch, (v) => !v);
+
 if (failed) {
   console.error(`\nПровалено проверок: ${failed}`);
   process.exit(1);

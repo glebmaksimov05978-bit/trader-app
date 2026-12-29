@@ -135,6 +135,7 @@ function indexAtOrBefore(candles, date) {
 }
 
 function strategyForTrade(trade, profile) {
+  if (trade.paperExitRules) return { id: trade.entryStrategyId, exitRules: trade.paperExitRules };
   const all = profile.strategies || [];
   if (trade.entryStrategyId) return all.find(s => s.id === trade.entryStrategyId) || null;
   return all.find(s => s.id === profile.activeStrategyId) || all[0] || profile.strategy || null;
@@ -161,7 +162,8 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
   // только open/partial), но держаться на такой неявной защите нельзя — проверяем явно.
   if (trade.status === 'closed') return { skipped: 'уже закрыта' };
 
-  const legacyPaperFills = trade.paperExitVersion !== 2;
+  const legacyPaperFills = !(trade.paperExitVersion >= 2);
+  const wholeLotTargets = trade.paperExitVersion >= 3;
   const state = computeLiveState({
     candles, entryIndex,
     direction: trade.direction === 'short' ? 'short' : 'long',
@@ -186,12 +188,26 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
   let pnlAdd = 0, commissionAdd = 0;
   const events = [];
 
+  let targetFraction = wholeLotTargets
+    ? (state.fired || []).slice(0, alreadyApplied).reduce((sum, fire) => sum + fire.fraction, 0)
+    : 0;
   for (const fire of newFires) {
-    const left = originalVolume - legs.filter(l => l.type === 'close').reduce((n,l) => n + Number(l.quantity), 0);
+    const closed = legs.filter(l => l.type === 'close').reduce((n,l) => n + Number(l.quantity), 0);
+    const left = originalVolume - closed;
     if (left <= 0) break;
-    const qty = Math.min(left, Math.max(1, Math.round(fire.fraction * originalVolume)));
+    let qty;
+    if (wholeLotTargets) {
+      targetFraction += fire.fraction;
+      if (state.exit && fire.index === state.exit.index) continue;
+      // Округляем общую цель, сохраняя один лот для полного выхода.
+      const target = Math.min(originalVolume - 1, Math.round(targetFraction * originalVolume));
+      qty = target - closed;
+      if (qty <= 0) continue;
+    } else {
+      qty = Math.min(left, Math.max(1, Math.round(fire.fraction * originalVolume)));
+    }
     const result = computeClosePnl({ trade, exitPrice: fire.price, qty, commRate });
-    if (!result) continue;
+    if (!result) return { skipped: 'не удалось посчитать частичное закрытие' };
     pnlAdd += result.pnl;
     commissionAdd += result.commission;
     legs.push({
@@ -219,16 +235,15 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
     const exitAt = new Date(exitDate).toISOString();
     const qty = remainingAfterFires;
     const result = computeClosePnl({ trade, exitPrice: state.exit.price, qty, commRate });
-    if (result) {
-      pnlAdd += result.pnl;
-      commissionAdd += result.commission;
-      legs.push({
-        type: 'close', side: trade.direction === 'long' ? 'sell' : 'buy',
-        price: state.exit.price, quantity: qty, commission: result.commission,
-        timestampUtc: exitAt, dealNumber: null, source: 'paper',
-      });
-      events.push(`закрыл остаток ${qty} по ${state.exit.price} (${state.exit.reason})`);
-    }
+    if (!result) return { skipped: 'не удалось посчитать полное закрытие' };
+    pnlAdd += result.pnl;
+    commissionAdd += result.commission;
+    legs.push({
+      type: 'close', side: trade.direction === 'long' ? 'sell' : 'buy',
+      price: state.exit.price, quantity: qty, commission: result.commission,
+      timestampUtc: exitAt, dealNumber: null, source: 'paper',
+    });
+    events.push(`закрыл остаток ${qty} по ${state.exit.price} (${state.exit.reason})`);
     // Максимальный ход в свою и в чужую сторону за время сделки: нужен отчёту, чтобы отвечать
     // «какую часть хода стратегия забрала», а не только «сколько рублей получилось».
     const exc = excursionPct({

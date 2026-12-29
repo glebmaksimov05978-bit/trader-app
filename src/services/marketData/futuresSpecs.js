@@ -110,34 +110,50 @@ export async function fetchStockLot(ticker) {
   }
 }
 
-// Full contract card (tick size, tick value, margin requirement, lot) for a ticker
-// that's currently traded — used by the Calculator's MOEX price source (no Tinkoff
-// token) so ГО/шаг цены don't have to be typed in by hand. Unlike
-// resolveFuturesSpecFromMoex above, this queries the ticker directly rather than
-// going through an ASSETCODE lookup — MOEX only carries INITIALMARGIN on the live
-// contract itself, not on sibling series, so this has no meaningful fallback for an
-// expired ticker (the Journal's use case) and isn't meant for that.
-export async function fetchActiveFutureCard(ticker) {
+const FORTS = ISS_BASE + '/engines/futures/markets/forts/securities';
+const CARD_QUERY = '?iss.meta=off&iss.only=securities&securities.columns=SECID,MINSTEP,STEPPRICE,INITIALMARGIN,LOTVOLUME';
+const positive = (value) => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
+let activeCards;
+
+async function fetchContractCards(url) {
   try {
-    const resp = await fetch(
-      `${ISS_BASE}/engines/futures/markets/forts/securities/${encodeURIComponent(ticker)}.json?iss.meta=off`
-      + `&securities.columns=SECID,MINSTEP,STEPPRICE,INITIALMARGIN,LOTVOLUME`
-    );
+    const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
     if (!resp.ok) return null;
-    const json = await resp.json();
-    const cols = json.securities?.columns || [];
-    const row = json.securities?.data?.[0];
-    if (!row) return null;
-    const at = (name) => row[cols.indexOf(name)];
-    const minStep = at('MINSTEP'), stepPrice = at('STEPPRICE');
-    if (!minStep || !stepPrice) return null;
-    return {
-      minPriceIncrement: minStep,
-      minPriceIncrementAmount: stepPrice,
-      initialMargin: at('INITIALMARGIN') || null,
-      lot: at('LOTVOLUME') || 1,
-    };
-  } catch {
-    return null;
+    const { securities } = await resp.json();
+    return securities ?? null;
+  } catch { return null; }
+}
+
+function selectContractCard(table, ticker) {
+  const col = (name) => table?.columns?.indexOf(name) ?? -1;
+  const rows = table?.data?.filter((row) => row[col('SECID')] === ticker) || [];
+  if (!rows.length) return null;
+  const step = rows.find((row) => positive(row[col('MINSTEP')]) && positive(row[col('STEPPRICE')]));
+  const field = (name) => rows.map((row) => positive(row[col(name)])).find(Boolean) ?? null;
+  return {
+    minPriceIncrement: positive(step?.[col('MINSTEP')]),
+    minPriceIncrementAmount: positive(step?.[col('STEPPRICE')]),
+    initialMargin: field('INITIALMARGIN'),
+    lot: field('LOTVOLUME'),
+  };
+}
+
+// Both requests use the same SECID. A nearby expiry may have different margin and tick value.
+export async function fetchActiveFutureCard(ticker) {
+  const code = String(ticker || '').trim().toUpperCase();
+  if (!code) return null;
+  const direct = selectContractCard(await fetchContractCards(FORTS + '/' + encodeURIComponent(code) + '.json' + CARD_QUERY), code);
+  if (direct?.minPriceIncrementAmount && direct?.initialMargin && direct?.lot) return direct;
+  if (!activeCards || Date.now() >= activeCards.expiresAt) {
+    activeCards = { expiresAt: Date.now() + 60000, request: fetchContractCards(FORTS + '.json' + CARD_QUERY) };
   }
+  const listed = selectContractCard(await activeCards.request, code);
+  if (!direct || !listed) return direct || listed;
+  const tick = direct.minPriceIncrementAmount ? direct : listed;
+  return {
+    minPriceIncrement: tick.minPriceIncrement,
+    minPriceIncrementAmount: tick.minPriceIncrementAmount,
+    initialMargin: direct.initialMargin ?? listed.initialMargin,
+    lot: direct.lot ?? listed.lot,
+  };
 }

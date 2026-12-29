@@ -560,7 +560,7 @@ export default function Cockpit() {
         entryIndex,
         direction: trade.direction === 'short' ? 'short' : 'long',
         entryPrice: parseFloat(trade.entryPrice),
-        rules: exitRules,
+        rules: trade.paperExitRules ?? exitRules,
         // stopIsSizingOnly — число из Калькулятора для расчёта объёма (ATR-порог, у
         // стратегии стоп сознательно выключен), не заявка на выход. Передать её сюда как
         // stopPrice значило бы заставить движок закрывать сделку по касанию этой цены —
@@ -569,9 +569,9 @@ export default function Cockpit() {
         stopPrice: (trade.stopLoss && !trade.stopIsSizingOnly) ? parseFloat(trade.stopLoss) : null,
         takePrice: trade.takeProfit ? parseFloat(trade.takeProfit) : null,
         actualFills,
-        legacyPaperFills: trade.paper === true && trade.paperExitVersion !== 2,
-        atr: trade.paperExitVersion === 2 ? trade.entryIndicators?.atr14 ?? null : null,
-        entryRsi14: trade.paperExitVersion === 2 ? trade.entryIndicators?.rsi14 ?? null : null,
+        legacyPaperFills: trade.paper === true && !(trade.paperExitVersion >= 2),
+        atr: trade.paperExitVersion >= 2 ? trade.entryIndicators?.atr14 ?? null : null,
+        entryRsi14: trade.paperExitVersion >= 2 ? trade.entryIndicators?.rsi14 ?? null : null,
       });
       setState({ ...res, entryIndex, actualFills });
     } catch (e) {

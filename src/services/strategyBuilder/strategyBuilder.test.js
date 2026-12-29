@@ -381,3 +381,11 @@ describe('заготовки', () => {
     expect(new Set(s.entry.conditions.map((c) => c.id)).size).toBe(s.entry.conditions.length);
   });
 });
+
+test('проверяет версию и таймфрейм правой части условия', () => {
+  const spec = emptySpec();
+  spec.timeframe = 'D1';
+  spec.entry.conditions = [newCondition('rsi', { op: '>', right: { id: 'rsi', tf: 'H1' } })];
+  expect(validateSpec(spec).some((problem) => problem.level === 'error' && problem.text.includes('Таймфрейм справа'))).toBe(true);
+  expect(validateSpec({ ...spec, version: 999 }).some((problem) => problem.level === 'error' && problem.text.includes('Версия'))).toBe(true);
+});

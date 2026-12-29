@@ -42,23 +42,18 @@ export const STEPS = [
 const LIMIT_MS = 590 * 1000;     // у функции Яндекса максимум 10 минут; оставляем запас
 const MIN_STEP_MS = 20 * 1000;   // если осталось меньше — шаг не начинаем (его сделает следующий запуск)
 
-const tail = (s, n = 3000) => (s.length > n ? `…${s.slice(-n)}` : s);
-
 function runStep(step, { dry, budgetMs }) {
   return new Promise((resolve) => {
     const args = [path.join(root, step.script)];
     if (dry && step.dry) args.push('--dry');
     const started = Date.now();
-    const child = spawn(process.execPath, args, { cwd: root, env: process.env });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => { out += '\n[прервано по времени]'; child.kill('SIGKILL'); }, budgetMs);
+    const child = spawn(process.execPath, args, { cwd: root, env: process.env, stdio: 'ignore' });
+    const timer = setTimeout(() => child.kill('SIGKILL'), budgetMs);
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ id: step.id, code, ms: Date.now() - started, out: tail(out) });
+      resolve({ id: step.id, code: code ?? -1, ms: Date.now() - started });
     });
-    child.on('error', (e) => { clearTimeout(timer); resolve({ id: step.id, code: -1, ms: Date.now() - started, out: String(e) }); });
+    child.on('error', () => { clearTimeout(timer); resolve({ id: step.id, code: -1, ms: Date.now() - started }); });
   });
 }
 
@@ -105,7 +100,11 @@ export async function diagnose(env = process.env, fetchImpl = fetch) {
 
 export async function handler(event) {
   const env = process.env;
-  const mode = String(env.ROBOTS_MODE || (event && event.mode) || 'live').toLowerCase();
+  const configuredMode = String(env.ROBOTS_MODE || '').toLowerCase();
+  const mode = configuredMode || String(event?.mode || '').toLowerCase();
+  if (!['diag', 'dry', 'live'].includes(mode) || (mode === 'live' && configuredMode !== 'live')) {
+    return { statusCode: 400, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: 'Укажите режим diag или dry. Рабочий режим задаётся только в конфигурации.' }) };
+  }
   if (mode === 'diag') {
     const d = await diagnose();
     console.log(JSON.stringify(d, null, 2));
@@ -120,10 +119,9 @@ export async function handler(event) {
     const left = LIMIT_MS - (Date.now() - started);
     if (left < MIN_STEP_MS) { report.push({ id: step.id, skipped: 'не хватило времени, сделает следующий запуск' }); continue; }
     const r = await runStep(step, { dry, budgetMs: left });
-    console.log(`=== ${step.id}: код ${r.code}, ${Math.round(r.ms / 1000)} с ===\n${r.out}`);
     report.push({ id: r.id, code: r.code, sec: Math.round(r.ms / 1000) });
   }
   const body = { mode, totalSec: Math.round((Date.now() - started) / 1000), report };
   console.log(JSON.stringify(body));
-  return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  return { statusCode: report.every((step) => step.code === 0) ? 200 : 503, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }

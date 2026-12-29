@@ -36,6 +36,9 @@ ok('Telegram через прокси воркера открылся', byName['T
 ok('посредник Яндекса проверяется параметром route', seen.some((u) => u === 'https://functions.yandexcloud.net/abc?route=/health'));
 
 // 3. Обработчик: режим diag и сухой запуск двух быстрых шагов (без ключей они сразу выходят)
+delete process.env.ROBOTS_MODE;
+ok('без режима функция не запускает рабочие шаги', (await mod.handler({})).statusCode === 400);
+ok('режим live из тела запроса не запускает рабочие шаги', (await mod.handler({ mode: 'live' })).statusCode === 400);
 process.env.ROBOTS_MODE = 'diag';
 const r1 = await mod.handler({});
 ok('режим diag отвечает 200 и JSON', r1.statusCode === 200 && !!JSON.parse(r1.body).checks);
