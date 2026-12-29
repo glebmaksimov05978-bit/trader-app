@@ -31,7 +31,7 @@ import toast from 'react-hot-toast';
 import EntryDecisionModal from './EntryDecisionModal';
 import { userLevelsForChart } from '../../services/chartDrawings';
 import { capacityByDirection, leverageText, leverageValue, leverageOf, rubText } from '../../services/leverageMath';
-import { parseBrokerFutureMargin } from '../../services/marketData/brokerMargin';
+import { parseBrokerFutureSpec } from '../../services/marketData/brokerMargin';
 import { getOpenPaperTrades } from '../../services/paperTrades';
 import './Calculator.css';
 
@@ -534,34 +534,27 @@ export default function Calculator() {
           // токен, ГО берём у брокера, даже когда цену смотрим по MOEX; биржевое — только запасной вариант.
           let broker = null;
           if (tapi) {
-            try { broker = parseBrokerFutureMargin(await tapi.withFuturesMargin(await tapi.getFutureByTicker(ticker))); }
+            try { broker = parseBrokerFutureSpec(await tapi.withFuturesMargin(await tapi.getFutureByTicker(ticker))); }
             catch { broker = null; }
           }
-          setMarginFromBroker(!!broker);
-          const fmtNum = (n) => n ? String(n).replace(',', '.') : '';
-          const goBuy = broker ? fmtNum(broker.initialMarginBuy) : fmtNum(card?.initialMargin);
-          const goSell = broker ? fmtNum(broker.initialMarginSell) : fmtNum(card?.initialMargin);
-          if (card) {
-            setForm(f => ({
-              ...f,
-              lot: String(card.lot || 1),
-              minStep: fmtNum(card.minPriceIncrement) || '1',
-              minStepAmount: fmtNum(card.minPriceIncrementAmount) || '',
-              // Биржа (MOEX) отдаёт одно ГО без деления на лонг/шорт — ставим его на обе стороны; Т-Банк — отдельно на каждую.
-              initialMargin: '',
-              initialMarginBuy: goBuy || '',
-              initialMarginSell: goSell || '',
-            }));
-            const goFrom = broker ? 'ГО — Т-Банка, шаг цены — с MOEX' : 'ГО и шаг цены подтянуты с MOEX (у Т-Банка ГО обычно выше — сохраните токен в Настройках)';
-            toast.success(stale
-              ? `${ticker}: ${price} ₽ — рынок сейчас закрыт, это цена последнего закрытия. ${goFrom}`
-              : `${ticker}: ${price} ₽, ${goFrom} (задержка цены 15 мин)`);
-          } else {
-            if (broker) setForm(f => ({ ...f, initialMargin: '', initialMarginBuy: goBuy || '', initialMarginSell: goSell || '' }));
-            toast.success(stale
-              ? `${ticker}: ${price} ₽ — рынок сейчас закрыт, это цена последнего закрытия. Шаг цены не найден — введите вручную`
-              : `${ticker}: ${price} ₽ (MOEX, задержка 15 мин). Шаг цены не найден — введите вручную`);
-          }
+          setMarginFromBroker(!!(broker?.initialMarginBuy || broker?.initialMarginSell));
+          const hasBrokerStep = broker?.minStep > 0 && broker?.minStepAmount > 0;
+          const minStep = hasBrokerStep ? broker.minStep : card?.minPriceIncrement;
+          const minStepAmount = hasBrokerStep ? broker.minStepAmount : card?.minPriceIncrementAmount;
+          const fmtNum = (n) => n > 0 ? String(n) : '';
+          setForm(f => ({
+            ...f,
+            lot: String(broker?.lot || card?.lot || 1),
+            minStep: fmtNum(minStep),
+            minStepAmount: fmtNum(minStepAmount),
+            initialMargin: fmtNum(card?.initialMargin),
+            initialMarginBuy: fmtNum(broker?.initialMarginBuy),
+            initialMarginSell: fmtNum(broker?.initialMarginSell),
+          }));
+          const quote = stale ? 'цена последнего закрытия' : 'MOEX, задержка цены 15 мин';
+          const marginMissing = !(card?.initialMargin > 0) && !(broker?.initialMarginBuy > 0 && broker?.initialMarginSell > 0);
+          const missing = [!minStepAmount && 'рублёвая стоимость шага', marginMissing && 'ГО по обеим сторонам'].filter(Boolean);
+          toast.success(missing.length ? `${ticker}: ${price} (${quote}). Проверьте ${missing.join(' и ')}` : `${ticker}: ${price} (${quote})`);
         } else {
           toast.success(stale
             ? `${ticker}: ${price} ₽ — рынок сейчас закрыт, это цена последнего закрытия`
@@ -579,6 +572,11 @@ export default function Calculator() {
         // ГО на покупку и продажу: если в ответе по инструменту его нет — берём отдельным запросом.
         if (instrumentType !== 'stock') raw = await tapi.withFuturesMargin(raw);
         const info = instrumentType === 'stock' ? parseShareInfo(raw) : parseFutureInfo(raw);
+        const brokerSpec = instrumentType === 'future' ? parseBrokerFutureSpec(raw) : null;
+        const missingBrokerSpec = brokerSpec && !(brokerSpec.minStep > 0 && brokerSpec.minStepAmount > 0
+          && brokerSpec.initialMarginBuy > 0 && brokerSpec.initialMarginSell > 0);
+        const card = missingBrokerSpec ? await fetchActiveFutureCard(ticker) : null;
+        const hasBrokerStep = brokerSpec?.minStep > 0 && brokerSpec?.minStepAmount > 0;
         setInstrumentInfo(info);
         setMarginFromBroker(instrumentType !== 'stock' && (info.initialMarginOnBuy > 0 || info.initialMarginOnSell > 0));
         // Логотип пришёл в этом же ответе Т-Банка — кладём в общий кэш, чтобы Радар,
@@ -592,12 +590,12 @@ export default function Calculator() {
           stopLoss: isNewTicker ? '' : f.stopLoss,
           takeProfit: isNewTicker ? '' : f.takeProfit,
           lot: String(info.lot || 1),
-          minStep: fmtNum(info.minPriceIncrement) || '1',
-          minStepAmount: fmtNum(info.minPriceIncrementAmount) || '',
+          minStep: fmtNum(brokerSpec ? (hasBrokerStep ? brokerSpec.minStep : card?.minPriceIncrement) : info.minPriceIncrement),
+          minStepAmount: fmtNum(brokerSpec ? (hasBrokerStep ? brokerSpec.minStepAmount : card?.minPriceIncrementAmount) : info.minPriceIncrementAmount),
           // Т-Банк отдаёт ГО отдельно на покупку и на продажу; подставляется по направлению сделки.
-          initialMargin: '',
-          initialMarginBuy: fmtNum(info.initialMarginOnBuy) || '',
-          initialMarginSell: fmtNum(info.initialMarginOnSell) || '',
+          initialMargin: fmtNum(card?.initialMargin),
+          initialMarginBuy: fmtNum(brokerSpec?.initialMarginBuy),
+          initialMarginSell: fmtNum(brokerSpec?.initialMarginSell),
         }));
         if (price) toast.success(`${info.ticker}: ${price} ₽`);
         loadedTickerRef.current = ticker;
