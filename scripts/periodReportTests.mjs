@@ -83,5 +83,15 @@ ok('пустой период не падает',buildPeriodReport({ realTrades:
   ok('всё время: кривая по месяцам от первой сделки', ra2.curve.length === 21 && ra2.curve[0].label === 'мар 25' && ra2.curve[20].cumulative === 97);
   ok('всё время: один «период»', listPeriods(wk, [], 'all').length === 1 && listPeriods([], [], 'all').length === 0);
 }
+
+// Регрессия: раньше список периодов строился только по реальным сделкам.
+{
+  const october = [paper(120, '2026-10-28T12:00:00', 'Фигура')];
+  const december = [real(1, '2026-12-01T12:00:00')];
+  ok('в месяцы с данными входит месяц только с бумажными сделками',
+    listPeriods(december, october, 'month').map(x => x.key).join(',') === '2026-12,2026-10');
+  ok('в бумажном срезе октябрь доступен даже без реальных сделок',
+    listPeriods([], october, 'month').map(x => x.key).join(',') === '2026-10');
+}
 if (fails) { console.log(`\nПровалено: ${fails}`); process.exit(1); }
 console.log('\nВсе проверки отчёта за период прошли ✓');

@@ -97,16 +97,15 @@ export default function MonthlyReport() {
   // Ключ текущего периода: блок «Сейчас в рынке» показывается только в нём.
   const currentKey = periodKeyOf(type, new Date());
 
-  const withData = useMemo(() => listPeriods(real, paper, type, legPnl), [real, paper, type]);
+  const withData = useMemo(() => listPeriods(
+    scope === 'paper' ? [] : real, scope === 'real' ? [] : paper, type, legPnl,
+  ), [scope, real, paper, type]);
   // По умолчанию — ТЕКУЩИЙ период (решение владельца 2026-11-20: «Неделя» открывала неделю годичной давности, и было
   // непонятно, что это не сейчас). Если в нём пусто — на месте отчёта кнопка «к последнему периоду со сделками».
   const periods = useMemo(() => (type === 'all' || withData.some((p) => p.key === currentKey)
     ? withData
     : [{ key: currentKey, label: periodLabel(type, currentKey) }, ...withData]), [withData, type, currentKey]);
-  // Последний период со сделками именно этого среза (реальные / бумажные / вместе).
-  const latestWithData = useMemo(() => (scope === 'all' ? withData
-    : listPeriods(scope === 'paper' ? [] : real, scope === 'real' ? [] : paper, type, legPnl))[0] || null,
-  [withData, scope, real, paper, type]);
+  const latestWithData = withData[0] || null;
   const key = pickedKey && periods.some((p) => p.key === pickedKey) ? pickedKey : type === 'all' ? withData[0]?.key : currentKey;
 
   const rep = useMemo(() => (key ? buildPeriodReport({ realTrades: real, paperTrades: paper, scope, type, key, legPnl }) : null),

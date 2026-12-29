@@ -137,7 +137,11 @@ export function periodLabelIn(type, key) {
 /** Периоды, в которых что-то закрывалось (по любому из источников), от свежего к старому. */
 export function listPeriods(realTrades, paperTrades, type, legPnl = null) {
   const keys = new Set();
-  for (const x of normalize(realTrades, paperTrades, 'all', legPnl)) keys.add(periodKeyOf(type, x.closed));
+  for (const scope of ['real', 'paper']) {
+    for (const item of normalize(realTrades, paperTrades, scope, legPnl)) {
+      keys.add(periodKeyOf(type, item.closed));
+    }
+  }
   return [...keys].sort().reverse().map((key) => ({ key, label: periodLabel(type, key) }));
 }
 
