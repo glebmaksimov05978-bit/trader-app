@@ -35,6 +35,18 @@ export function parseBrokerFutureMargin(instrument) {
   };
 }
 
+export function parseBrokerFutureSpec(instrument) {
+  if (!instrument) return null;
+  const margin = (value) => !value?.currency || value.currency.toLowerCase() === 'rub' ? money(value) : 0;
+  return {
+    initialMarginBuy: margin(instrument.initialMarginOnBuy),
+    initialMarginSell: margin(instrument.initialMarginOnSell),
+    minStep: money(instrument.minPriceIncrement),
+    minStepAmount: margin(instrument.minPriceIncrementAmount),
+    lot: Number(instrument.lot) || 0,
+  };
+}
+
 /** Плечо контракта по ГО стороны: стоимость контракта в рублях / ГО. 0, если считать не из чего. */
 export function futuresLeverage(contractValueRub, marginRub) {
   const v = Number(contractValueRub);

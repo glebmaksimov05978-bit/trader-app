@@ -30,7 +30,7 @@ export const fmtMoney = (v, { sign = true } = {}) => {
   return `${sign ? (r > 0 ? '+' : '−') : (r < 0 ? '−' : '')}${fmtInt(r)}${NBSP}₽`;
 };
 export const fmtPct = (v, digits = 0) => (v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(digits).replace('.', ',')}%`);
-export const fmtPF = (v) => (v == null ? '—' : Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : '∞');
+export const fmtPF = (v) => (v == null ? '—' : Number.isFinite(v) ? v.toFixed(2).replace('.', ',') : 'нет убытков');
 export const plural = (n, [one, few, many]) => {
   const a = Math.abs(n) % 100, b = a % 10;
   if (a > 10 && a < 20) return many;

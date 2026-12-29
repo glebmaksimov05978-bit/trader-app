@@ -13,7 +13,7 @@ import { classifyStrategy, kindBadge } from '../../services/analytics/strategyKi
 import { formatCurrency, formatPercent } from '../../utils/money';
 
 import Icon from '../shared/Icon';
-const rub = (v) => `${v >= 0 ? '+' : '−'}${formatCurrency(Math.abs(Math.round(v)))}`;
+const rub = (v) => { const r = Math.round(v); return `${r > 0 ? '+' : r < 0 ? '−' : ''}${formatCurrency(Math.abs(r))}`; };
 
 export default function PortfolioCard({ userProfile, strategies, trades, onSave }) {
   const [enabled, setEnabled] = useState(false);

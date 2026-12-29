@@ -111,6 +111,26 @@ check('Экспирация после частичной фиксации: за
 check('Экспирация: P&L прибавляется к уже накопленному', expAfterFire.patch?.pnl, (v) => v > 7 + 11 && v < 7 + 12);
 check('Экспирация: повторный проход по закрытой — пропуск', planExpiryClose({ trade: { ...futTrade, status: 'closed' }, lastBar: bar(5, 1, 1, 1, 1), commRate: COMM }).skipped, (v) => v === 'уже закрыта');
 
+// An execution must be persisted when loss management reduces position volume.
+const entryIndex = 59;
+const history = [...warmup(60), bar(60, 99, 100.5, 98.9, 99)];
+const lossRules = {
+  trailEnabled: true, trailMinPeakPct: 0.4, trailAdverseEnabled: false, trailLossRule: 'score',
+  lossScoreMode: 'nearBottom', lossScoreThreshold: 0, lossCutFraction: 0.25, lossCutMaxTimes: 3,
+};
+const lossArgs = { trade: { ...baseTrade, paperExitVersion: 2 }, rules: lossRules, candles: history, entryIndex, commRate: COMM };
+const loss = planPaperUpdate(lossArgs);
+check('Убыточная фиксация учитывается в лотах', loss.patch?.remainingVolume, (v) => v === 7);
+check('Убыточная фиксация отражается в учёте', loss.patch?.pnl, (v) => v < 0);
+check('Повтор убыточной фиксации ничего не списывает', planPaperUpdate({ ...lossArgs, trade: { ...lossArgs.trade, ...loss.patch } }).patch, (v) => !v);
+check('Прежняя позиция сохраняет совместимость', planPaperUpdate({ ...lossArgs, trade: baseTrade }).patch, (v) => !v);
+const atrRules = {
+  trailEnabled: true, trailMinPeakMode: 'atr', trailMinPeakAtrMult: 1, trailAdverseMult: 2, trailLossRule: 'none',
+};
+const atrArgs = { ...lossArgs, rules: atrRules, trade: { ...lossArgs.trade, entryIndicators: { atr14: 0.3, rsi14: 50 } } };
+check('ATR из снимка входа активирует выход', planPaperUpdate(atrArgs).patch?.status, (v) => v === 'closed');
+check('Без ATR сохраняется прежний порог', planPaperUpdate({ ...atrArgs, trade: lossArgs.trade }).patch, (v) => !v);
+
 if (failed) {
   console.error(`\nПровалено проверок: ${failed}`);
   process.exit(1);

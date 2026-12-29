@@ -670,7 +670,7 @@ function KpiRow({ rep, onDrill = {} }) {
         </>
       ) },
     { label: 'Сделок', value: s.total, drill: onDrill.all, sub: d.hasPrev ? `в ${rep.prevLabelIn} — ${rep.prevStats.total}` : '—' },
-    { label: 'Прибыльных', value: `${Math.round(s.winrate)}%`, drill: onDrill.wins, sub: d.winrate != null ? `${d.winrate >= 0 ? '+' : '−'}${Math.abs(d.winrate).toFixed(0)} п.п. к прошлому` : `${s.wins} из ${s.total}` },
+    { label: 'Прибыльных', value: `${Math.round(s.winrate)}%`, drill: onDrill.wins, sub: d.winrate != null ? (Math.round(d.winrate) === 0 ? 'как в прошлом периоде' : `${d.winrate > 0 ? '+' : '−'}${Math.abs(d.winrate).toFixed(0)} п.п. к прошлому`) : `${s.wins} из ${s.total}` },
     { label: 'Профит-фактор', value: pfText(s.profitFactor), sub: 'заработано на рубль потерь' },
     { label: 'Средняя сделка', value: money(s.avg), cls: sgn(s.avg), drill: onDrill.losses, drillTitle: 'Показать убыточные сделки',
       sub: [s.wins ? `выигрыш ${money(s.avgWin)}` : 'прибыльных нет', s.avgLoss ? `проигрыш ${money(s.avgLoss)}` : 'убыточных нет'].join(', ') },

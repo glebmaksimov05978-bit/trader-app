@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 const base = 'https://iss.moex.com/iss/engines/';
 const date = ms => new Date(ms).toISOString().slice(0, 10);
 
-export async function inspectMarket({ request = fetch, now = Date.now() } = {}) {
+export async function inspectMarket({ request = fetch, now = Date.now(), timeoutMs = 20_000 } = {}) {
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('Проверка TLS отключена. Результату нельзя доверять.');
   const period = '?from=' + date(now - 14 * 86400000) + '&till=' + date(now);
   const checks = [
@@ -14,12 +14,11 @@ export async function inspectMarket({ request = fetch, now = Date.now() } = {}) 
     ['stockH1', 'stock/markets/shares/securities/SBER/candles.json' + period + '&interval=60&iss.meta=off&start=0', 'candles', 'close'],
     ['forts', 'futures/markets/forts/securities.json?iss.meta=off&iss.only=securities,marketdata', 'securities', 'SECID']
   ];
-  const results = [];
-  for (const [name, path, key, required] of checks) {
+  const results = await Promise.all(checks.map(async ([name, path, key, required]) => {
     const start = Date.now();
     const item = {name, ok:false};
     try {
-      const response = await request(base + path, {signal: AbortSignal.timeout(10000), redirect:'error'});
+      const response = await request(base + path, {signal: AbortSignal.timeout(timeoutMs), redirect:'error'});
       item.http = response.status;
       if (!response.ok) item.error = 'HTTP_' + response.status;
       else {
@@ -41,12 +40,12 @@ export async function inspectMarket({ request = fetch, now = Date.now() } = {}) 
         }
       }
     } catch (e) {
-      const code = e?.cause?.code || e?.name;
+      const code = e?.name === 'TimeoutError' ? e.name : e?.cause?.code || e?.name;
       item.error = /^[a-zA-Z0-9_]{1,60}$/.test(code || '') ? code : 'NETWORK';
     }
     item.ms = Date.now() - start;
-    results.push(item);
-  }
+    return item;
+  }));
   return {ok:results.every(x => x.ok), checkedAt:new Date(now).toISOString(), node:process.version, results};
 }
 

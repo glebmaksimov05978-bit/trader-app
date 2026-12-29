@@ -166,7 +166,7 @@ function ResetModal({ onClose }) {
 }
 
 export default function LoginPage() {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [mode, setMode] = useState('login');
   const [focused, setFocused] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);

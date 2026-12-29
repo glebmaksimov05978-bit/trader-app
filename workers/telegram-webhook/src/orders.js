@@ -22,6 +22,14 @@
 // ровно то, что трейдер видит на экране.
 import { verifyFirebaseToken } from './verifyFirebaseToken.js';
 
+// Общая проверка токена допускает любой аккаунт для некоторых сервисов.
+// Для брокерских операций владелец обязателен, роль администратора прав не даёт.
+async function verifyOrderOwner(idToken, env) {
+  const owner = typeof env.OWNER_UID === 'string' ? env.OWNER_UID.trim() : '';
+  if (!owner) return { ok: false, error: 'Доступ к брокерскому счёту не настроен' };
+  return verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID, owner);
+}
+
 // Адрес REST API брокера. Менять через env.TINKOFF_BASE (например, на новый домен tbank.ru) без правки кода.
 const TINKOFF_DEFAULT_BASE = 'https://invest-public-api.tinkoff.ru/rest';
 const CONTRACT = 'tinkoff.public.invest.api.contract.v1';
@@ -263,7 +271,7 @@ export async function handleOrder(request, env) {
   // 1. Кто просит. Без доказанного владельца дальше не идём.
   const auth = request.headers.get('Authorization') || '';
   const idToken = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const who = await verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID, env.OWNER_UID);
+  const who = await verifyOrderOwner(idToken, env);
   if (!who.ok) return json(env, { error: `Доступ запрещён: ${who.error}` }, 403);
 
   // 2. Стоп-кран, настройки сервера, разбор намерения и белый список — всё в одной
@@ -425,7 +433,7 @@ export async function handleOrderConfig(request, env) {
   }
   const auth = request.headers.get('Authorization') || '';
   const idToken = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const who = await verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID, env.OWNER_UID);
+  const who = await verifyOrderOwner(idToken, env);
   if (!who.ok) return json(env, { enabled: false, reason: who.error }, 403);
 
   const rawWhitelist = String(env.TICKER_WHITELIST || '').trim();
@@ -474,7 +482,7 @@ export async function handleOrderState(request, env) {
 
   const auth = request.headers.get('Authorization') || '';
   const idToken = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const who = await verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID, env.OWNER_UID);
+  const who = await verifyOrderOwner(idToken, env);
   if (!who.ok) return json(env, { error: `Доступ запрещён: ${who.error}` }, 403);
   if (!hasBrokerAccess(env)) return json(env, { error: 'Отправка заявок не настроена.' }, 503);
 

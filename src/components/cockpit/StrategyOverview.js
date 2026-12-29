@@ -12,7 +12,8 @@ import Icon from '../shared/Icon';
 import { classifyStrategy, kindBadge } from '../../services/analytics/strategyKind';
 import { captionOf, isObserved, tfLabel } from '../../services/analytics/strategyMeta';
 
-const money = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v)).toLocaleString('ru-RU')} ₽`;
+// Ноль — без знака: «+0 ₽» и «−0 ₽» читаются как ошибка.
+const money = (v) => { const r = Math.round(v); return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toLocaleString('ru-RU')} ₽`; };
 
 function holdText(days) {
   if (days == null) return null;

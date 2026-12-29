@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import admin from 'firebase-admin';
 import { legacyOwner, paperAccounts, personalFeed, issue, assertFresh } from '../lib/robotAccounts.mjs';
 import { paperId } from '../lib/paperId.mjs';
-import { failWith } from '../lib/quota.mjs';
+import { failWith, isQuotaError } from '../lib/quota.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -71,7 +71,7 @@ const { buildCtx, readinessPercent } = await import(engineUrl);
 const { computeStopPrice, computeTakePrice, computeRiskStopPrice } = await import(exitRulesUrl);
 const { calcTrade } = await import(calcUrl);
 const { commissionRateFor, DEFAULT_TARIFF } = await import(commissionUrl);
-const { computeBaskets, capitalForStrategy } = await import(portfolioUrl);
+const { computeBaskets, capitalForStrategy, getPortfolio } = await import(portfolioUrl);
 const { fetchDailyCandles, TIMEFRAMES, DEFAULT_TIMEFRAME } = await import(candlesUrl);
 const { shouldWatchNow, marketPhase, anyMarketOpen } = await import(scheduleUrl);
 const { fetchActiveFutureCard, fetchStockLot } = await import(specsUrl);
@@ -91,7 +91,7 @@ const metaUrl = esmify(path.join(repoRoot, 'src/services/analytics/strategyMeta.
 const { userLevelsForChart } = await import(esmify(path.join(repoRoot, 'src/services/chartDrawings.js')));
 const { paperStrategyIdsFor, timeframeFor, captionOf, strategiesForItem, strategyForItem } = await import(metaUrl);
 // ГО из Т-Банка (отдельно на покупку и на продажу) — чистый разбор ответа брокера, без зависимостей.
-const { parseBrokerFutureMargin, futuresLeverage } = await import(esmify(path.join(repoRoot, 'src/services/marketData/brokerMargin.js')));
+const { parseBrokerFutureSpec, futuresLeverage } = await import(esmify(path.join(repoRoot, 'src/services/marketData/brokerMargin.js')));
 const ordersUrl = pathToFileURL(path.join(repoRoot, 'workers/telegram-webhook/src/orders.js')).href;
 
 const DRY = process.argv.includes('--dry');
@@ -154,13 +154,15 @@ async function brokerFutureMargin(ticker) {
     const { tinkoff } = await import(ordersUrl);
     const env = { RELAY_URL: process.env.RELAY_URL, RELAY_URL_BACKUP: process.env.RELAY_URL_BACKUP, RELAY_KEY: process.env.RELAY_KEY };
     const data = await tinkoff(env, 'InstrumentsService/FutureBy', { idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'SPBFUT', id: ticker });
-    res = parseBrokerFutureMargin(data?.instrument);
+    res = parseBrokerFutureSpec(data?.instrument);
     // В ответе FutureBy ГО может не быть — тогда отдельный метод GetFuturesMargin (если посредник его уже
     // разрешает; старая версия посредника ответит «метод не разрешён» — это не ошибка робота).
-    if (!res && (data?.instrument?.uid || data?.instrument?.figi)) {
+    if ((!res?.initialMarginBuy || !res?.initialMarginSell || !res?.minStep || !res?.minStepAmount)
+      && (data?.instrument?.uid || data?.instrument?.figi)) {
       try {
         const m = await tinkoff(env, 'InstrumentsService/GetFuturesMargin', { instrumentId: data.instrument.uid || data.instrument.figi });
-        res = parseBrokerFutureMargin(m);
+        const extra = parseBrokerFutureSpec(m);
+        if (extra) res = { ...res, ...Object.fromEntries(Object.entries(extra).filter(([, value]) => value > 0)) };
       } catch (e2) {
         console.error(`GetFuturesMargin по ${ticker} недоступен: ${e2.message}`);
       }
@@ -178,15 +180,17 @@ async function loadSpecs(ticker, instrumentType, allowRelay = false) {
     const broker = allowRelay ? await brokerFutureMargin(ticker) : null;
     if (!card) {
       return {
-        lot: 1, minStep: 1, minStepAmount: 0, initialMargin: 0, approx: true,
+        lot: broker?.lot || 1, minStep: broker?.minStep || 0,
+        minStepAmount: broker?.minStepAmount || 0, initialMargin: 0, approx: !broker?.lot,
         initialMarginBuy: broker?.initialMarginBuy || 0, initialMarginSell: broker?.initialMarginSell || 0,
         marginSource: broker ? 'tbank' : 'none',
       };
     }
+    const hasBrokerStep = broker?.minStep > 0 && broker?.minStepAmount > 0;
     return {
-      lot: card.lot || 1,
-      minStep: card.minPriceIncrement || 1,
-      minStepAmount: card.minPriceIncrementAmount || 0,
+      lot: broker?.lot || card.lot || 1,
+      minStep: hasBrokerStep ? broker.minStep : card.minPriceIncrement,
+      minStepAmount: hasBrokerStep ? broker.minStepAmount : card.minPriceIncrementAmount,
       // Биржевое ГО — одно число на обе стороны (запасной вариант, если брокер не ответил).
       initialMargin: card.initialMargin || 0,
       initialMarginBuy: broker?.initialMarginBuy || 0,
@@ -305,9 +309,19 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   if (sizingStopPrice == null) return { skipped: 'нет ни стопа, ни трейлинга — объём по риску не посчитать' };
 
   const specs = replay ? await replay.specs() : await loadSpecs(tradeTicker, instrumentType, uid === legacyOwner());
+  const sideMargin = direction === 'long' ? specs.initialMarginBuy : specs.initialMarginSell;
+  if (!replay && instrumentType === 'future') {
+    if (!(specs.minStep > 0 && specs.minStepAmount > 0)) return { skipped: 'нет шага или рублёвой стоимости шага фьючерса' };
+    if (!(sideMargin > 0 || specs.initialMargin > 0)) return { skipped: 'нет ГО для направления сделки' };
+  }
   const strategies = profile.strategies || [];
   // Журнал читается только здесь — когда сигнал уже сошёлся и объём реально считается (см. loadAllTrades в main).
-  const computed = computeBaskets({ userProfile: profile, strategies, trades: await getAllTrades() });
+  const portfolio = getPortfolio(profile);
+  const usesBasket = portfolio.enabled && portfolio.baskets.some(b => b.strategyId === strategy.id)
+    && strategies.some(s => s.id === strategy.id);
+  const computed = usesBasket
+    ? computeBaskets({ userProfile: profile, strategies, trades: await getAllTrades() })
+    : null;
   const capital = capitalForStrategy({
     strategyId: strategy.id,
     computed,
@@ -315,16 +329,28 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   });
   const commRate = commissionRateFor(profile.brokerTariff || DEFAULT_TARIFF, instrumentType).rate;
 
+  const limits = new Map();
+  if (!replay) {
+    for (const condition of strategy.conditions || []) {
+      if (!condition.enabled || (condition.direction && condition.direction !== 'both' && condition.direction !== direction)) continue;
+      if (!['max_risk_percent', 'max_margin_usage'].includes(condition.id)) continue;
+      const value = Number(condition.param ?? (condition.id === 'max_risk_percent' ? 1 : 30));
+      if (!Number.isFinite(value) || value <= 0) return { skipped: 'некорректный лимит стратегии' };
+      limits.set(condition.id, Math.min(value, limits.get(condition.id) ?? Infinity));
+    }
+  }
+  const riskLimit = Math.min(Number(profile.maxRiskPerTrade) || 1, limits.get('max_risk_percent') ?? Infinity);
+  const marginLimit = Math.min(Number(profile.maxMarginPercent) || 30, limits.get('max_margin_usage') ?? Infinity);
   const sizing = calcTrade({
     entryPrice, stopLoss: sizingStopPrice, takeProfit: takePrice ?? 0,
     depositSize: capital,
-    riskPercent: profile.maxRiskPerTrade || 1,
+    riskPercent: riskLimit,
     lot: specs.lot, minStep: specs.minStep, minStepAmount: specs.minStepAmount,
     initialMargin: specs.initialMargin,
     initialMarginBuy: specs.initialMarginBuy || 0,
     initialMarginSell: specs.initialMarginSell || 0,
     commissionRate: commRate,
-    maxMarginPercent: parseFloat(profile.maxMarginPercent) || 30,
+    maxMarginPercent: marginLimit,
     instrumentType,
   });
   // По правилам риска объём вполне может выйти нулевым: дорогой инструмент + широкий стоп
@@ -338,7 +364,7 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
   // объёмом в 1 контракт и пометить, что реально войти в него было бы нельзя.
   const ignoreRiskSizing = profile.alertPrefs?.paperIgnoreRiskSizing === true;
   const riskTooBig = !sizing || !(sizing.contracts > 0);
-  if (riskTooBig && !ignoreRiskSizing) return { skipped: 'объём получился нулевым' };
+  if (riskTooBig && (!ignoreRiskSizing || limits.size > 0)) return { skipped: 'объём получился нулевым' };
   const volume = riskTooBig ? 1 : sizing.contracts;
 
   // Что именно сошлось и при каких значениях индикаторов — запоминаем в сделке (раньше оставался только счёт «5 из 8»).
@@ -365,12 +391,13 @@ async function checkItem({ db, uid, profile, item, openTickers, getAllTrades, st
     minStep: specs.minStep,
     minStepAmount: specs.minStepAmount,
     commissionRate: commRate,
+    ...(!replay ? { paperExitVersion: 2, depositSize: capital > 0 ? capital : null } : {}),
     // ГО, по которому считался объём: на контракт, стороны сделки, откуда взято (Т-Банк / биржа / нет)
     // и плечо. ГО у брокера меняется, поэтому на момент входа оно запоминается в самой сделке.
     ...(instrumentType === 'future' && sizing ? {
       marginPerContract: sizing.marginPerContract || null,
       marginSide: sizing.marginSide || null,
-      marginSource: specs.marginSource || null,
+      marginSource: sideMargin > 0 ? 'tbank' : specs.initialMargin > 0 ? 'moex' : null,
       // Захватить обе стороны и параметры ГО именно на момент живого входа.
       ...(!replay ? { marginSnapshot: {
         at: new Date().toISOString(), source: specs.marginSource || 'none',
@@ -464,12 +491,27 @@ async function saveRobotCheck(db, item, text, opened) {
       robotCheck: { at: new Date().toISOString(), text: String(text).slice(0, 700), opened },
     }, { lastUpdateTime: item.revision });
   } catch (e) {
-    throw new Error('Не удалось записать результат радара');
+    throw e;
   }
 }
 
 async function main() {
   const stats = { accounts: 0, items: 0, checked: 0, signals: 0, errors: 0 };
+  const errorCounts = new Map();
+  const recordError = (phase, error) => {
+    const code = error?.code;
+    const reason = isQuotaError(error) ? 'firebase-quota'
+      : code === 9 || code === 'failed-precondition' ? 'precondition'
+      : code === 5 || code === 'not-found' ? 'not-found'
+      : code === 7 || code === 'permission-denied' ? 'permission'
+      : code === 429 || Number(error?.status) === 429 ? 'http-429'
+      : /устарели|слишком мало свечей/.test(error?.message ?? '') ? 'stale-or-missing-candles'
+      : 'other';
+    const key = phase + '/' + reason;
+    errorCounts.set(key, (errorCounts.get(key) || 0) + 1);
+    stats.errors++;
+    process.exitCode = 1;
+  };
   if (!FORCE && !anyMarketOpen()) {
     console.log('Все рынки закрыты — искать входы незачем.');
     return;
@@ -543,21 +585,22 @@ async function main() {
             console.log(`[${uid}] ${item.ticker}${label ? ' ' + label : ': '}${res.skipped}`);
           }
         } catch (e) {
-          process.exitCode = 1;
-          stats.errors++;
+          recordError('check-item', e);
           console.error('Ошибка радара', issue(e));
           verdicts.push(label + 'ошибка проверки — ' + issue(e));
         }
       }
       try { await saveRobotCheck(db, item, verdicts.join(' · '), anyOpened); }
-      catch { process.exitCode = 1; stats.errors++; }
+      catch (error) { recordError('save-radar', error); }
     }
-    } catch { stats.errors++; process.exitCode = 1; console.error('Ошибка чтения данных одного кабинета'); }
+    } catch (error) { recordError('load-account', error); }
   }
+  const diagnostics = [...errorCounts].map(([key, count]) => key + ' ' + count).join(' · ');
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
     '### Радар' + (DRY ? ' (без записи)' : '') + '\n' +
     'Кабинетов ' + stats.accounts + ' · записей ' + stats.items + ' · проверок ' + stats.checked +
-    ' · входов ' + stats.signals + ' · ошибок ' + stats.errors + '\n');
+    ' · входов ' + stats.signals + ' · ошибок ' + stats.errors + '\n' +
+    (diagnostics ? 'Причины: ' + diagnostics + '\n' : ''));
 }
 
 export { roll, initFirebase, checkItem, strategiesFor, timeframeFor, fetchDailyCandles, TIMEFRAMES, shouldWatchNow, loadSpecs };

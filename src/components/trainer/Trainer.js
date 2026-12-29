@@ -82,9 +82,13 @@ export default function Trainer() {
           <div className="tr-acc-main">
             <span className="tr-acc-k">Учебный счёт</span>
             <b className="tr-acc-bal">{Math.round(acc.balance).toLocaleString('ru-RU')} ₽</b>
-            <span className={acc.pnl >= 0 ? 'tr-acc-up' : 'tr-acc-down'}>
-              {acc.pnl >= 0 ? '+' : '−'}{Math.abs(Math.round(acc.pnl)).toLocaleString('ru-RU')} ₽ · {acc.returnPct >= 0 ? '+' : '−'}{Math.abs(acc.returnPct).toFixed(1).replace('.', ',')}%
-            </span>
+            {Math.round(acc.pnl) === 0 ? (
+              <span className="tr-acc-zero">{acc.count ? 'в ноль' : 'сделок ещё нет'}</span>
+            ) : (
+              <span className={acc.pnl > 0 ? 'tr-acc-up' : 'tr-acc-down'}>
+                {acc.pnl > 0 ? '+' : '−'}{Math.abs(Math.round(acc.pnl)).toLocaleString('ru-RU')} ₽ · {acc.returnPct > 0 ? '+' : '−'}{Math.abs(acc.returnPct).toFixed(1).replace('.', ',')}%
+              </span>
+            )}
           </div>
           <div className="tr-acc-facts">
             <span>старт {Math.round(acc.startCapital).toLocaleString('ru-RU')} ₽</span>

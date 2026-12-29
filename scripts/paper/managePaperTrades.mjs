@@ -161,6 +161,7 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
   // только open/partial), но держаться на такой неявной защите нельзя — проверяем явно.
   if (trade.status === 'closed') return { skipped: 'уже закрыта' };
 
+  const legacyPaperFills = trade.paperExitVersion !== 2;
   const state = computeLiveState({
     candles, entryIndex,
     direction: trade.direction === 'short' ? 'short' : 'long',
@@ -172,6 +173,9 @@ export function planPaperUpdate({ trade, rules, candles, entryIndex, commRate })
     stopPrice: trade.stopLoss != null ? parseFloat(trade.stopLoss) : null,
     takePrice: trade.takeProfit != null ? parseFloat(trade.takeProfit) : null,
     mode: 'shadow',
+    legacyPaperFills,
+    atr: legacyPaperFills ? null : trade.entryIndicators?.atr14 ?? null,
+    entryRsi14: legacyPaperFills ? null : trade.entryIndicators?.rsi14 ?? null,
   });
 
   const originalVolume = parseFloat(trade.volume) || 1;

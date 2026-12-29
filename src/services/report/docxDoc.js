@@ -179,7 +179,7 @@ export function buildDocx(m, opts = {}) {
     kids.push(kpiRow([
       { label: 'Результат', value: fmtMoney(s.pnl), sub: dText, color: sign(s.pnl), accent: sign(s.pnl) },
       { label: 'Закрытых сделок', value: String(s.total), sub: `${s.wins} прибыльных · ${s.total - s.wins} прочих`, accent: P.accent },
-      { label: 'Прибыльных', value: fmtPct(s.winrate), sub: m.delta.winrate != null ? `${m.delta.winrate >= 0 ? '+' : '−'}${Math.abs(m.delta.winrate).toFixed(0)} п.п. к прошлому` : ' ', accent: P.accent },
+      { label: 'Прибыльных', value: fmtPct(s.winrate), sub: m.delta.winrate != null ? (Math.round(m.delta.winrate) === 0 ? 'как в прошлом периоде' : `${m.delta.winrate > 0 ? '+' : '−'}${Math.abs(m.delta.winrate).toFixed(0)} п.п. к прошлому`) : ' ', accent: P.accent },
       { label: 'Профит-фактор', value: fmtPF(s.profitFactor), sub: 'прибыль / убыток', accent: P.accent },
     ]));
     kids.push(para(run(' ', { size: 3 })));

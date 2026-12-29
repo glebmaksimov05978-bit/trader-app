@@ -44,7 +44,7 @@ function returnPct(direction, entryPrice, price) {
 export function computeLiveState({
   candles, entryIndex, direction, entryPrice, rules = {},
   stopPrice = null, takePrice = null, entryRsi14 = null, atr = null,
-  actualFills = null, mode = 'actual',
+  actualFills = null, mode = 'actual', legacyPaperFills = false,
 }) {
   if (!Array.isArray(candles) || candles.length === 0) throw new Error('Нет свечей');
   if (entryIndex == null || entryIndex < 0 || entryIndex >= candles.length) {
@@ -108,7 +108,11 @@ export function computeLiveState({
       ? updateTrailAndCheckExit(position, bar, candles, i)
       : null;
 
-    if (position.profitCutsDone > before.profitCutsDone || (res && res.reason)) {
+    if (!legacyPaperFills) {
+      for (const fill of position.fills.slice(before.fillsLen)) {
+        fired.push({ ...fill, suggested: isActual });
+      }
+    } else if (position.profitCutsDone > before.profitCutsDone || (res && res.reason)) {
       fired.push({
         index: i, date: bar.date, price: bar.close,
         reason: res?.reason ?? 'profit_score_partial',

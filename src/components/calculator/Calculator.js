@@ -381,6 +381,10 @@ export default function Calculator() {
     ? Math.max(1, parseInt(manualContracts) || 1)
     : (result?.contracts || 1);
 
+  const capitalPercentage = (rub) => {
+    const capital = Number(form.depositSize);
+    return capital > 0 ? ` · ${(rub / capital * 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 })}% от капитала` : '';
+  };
   const displayResult = useMemo(() => {
     if (!result) return null;
     if (!manualContracts) return result;
@@ -1606,8 +1610,8 @@ export default function Calculator() {
                     draws its own border-bottom, so an explicit divider right after one
                     doubled up into two visible lines back to back (real user report/
                     photo). The row's own border is separation enough. */}
-                <ResultRow label="Макс. убыток (с комис.)" value={formatCurrency(displayResult.totalLoss)} color="var(--red)" large />
-                {displayResult.totalProfit > 0 && <ResultRow label="Потенц. прибыль (с комис.)" value={formatCurrency(displayResult.totalProfit)} color="var(--green)" large />}
+                <ResultRow label="Макс. убыток (с комис.)" value={formatCurrency(displayResult.totalLoss) + capitalPercentage(displayResult.totalLoss)} color="var(--red)" large />
+                {displayResult.totalProfit > 0 && <ResultRow label="Потенц. прибыль (с комис.)" value={formatCurrency(displayResult.totalProfit) + capitalPercentage(displayResult.totalProfit)} color="var(--green)" large />}
               </div>
 
               {/* ATR moved above "Использование капитала" (real user request: swap for

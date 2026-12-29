@@ -68,7 +68,7 @@ export function writeCkView(uid, patch) {
 }
 const fmtPct = (v, d = 2) => (v == null ? '—' : `${Number(v.toFixed(d)) > 0 ? '+' : ''}${(Number(v.toFixed(d)) || 0).toFixed(d)}%`);
 const fmtRub = (v) => (v == null ? '—'
-  : `${v >= 0 ? '+' : '−'}${Math.round(Math.abs(v)).toLocaleString('ru-RU')} ₽`);
+  : `${Math.round(v) > 0 ? '+' : Math.round(v) < 0 ? '−' : ''}${Math.round(Math.abs(v)).toLocaleString('ru-RU')} ₽`);
 const fmtNum = (v, d = 2) => (v == null ? '—' : Number(v).toFixed(d));
 // Число в русской записи с запятой (2,75): для процентов от ГО и от депозита, где нельзя терять десятые.
 const ruNum = (v, d = 2) => Number(v).toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -569,6 +569,9 @@ export default function Cockpit() {
         stopPrice: (trade.stopLoss && !trade.stopIsSizingOnly) ? parseFloat(trade.stopLoss) : null,
         takePrice: trade.takeProfit ? parseFloat(trade.takeProfit) : null,
         actualFills,
+        legacyPaperFills: trade.paper === true && trade.paperExitVersion !== 2,
+        atr: trade.paperExitVersion === 2 ? trade.entryIndicators?.atr14 ?? null : null,
+        entryRsi14: trade.paperExitVersion === 2 ? trade.entryIndicators?.rsi14 ?? null : null,
       });
       setState({ ...res, entryIndex, actualFills });
     } catch (e) {
@@ -677,11 +680,18 @@ export default function Cockpit() {
 
   // Плечо и ГО открытой сделки (записаны при открытии; у старой — восстановлены по цене входа и ГО, если они в ней есть).
   const tradeLev = useMemo(() => (trade ? tradeLeverage(trade) : null), [trade]);
-  // Результат сделки в процентах от замороженного под ГО: (уже зафиксированное + плавающее по оставшемуся) / ГО всей позиции.
-  const marginReturn = useMemo(() => {
-    if (!tradeLev || !(tradeLev.marginTotal > 0) || !money) return 0;
-    return ((money.realized + money.gross) / tradeLev.marginTotal) * 100;
-  }, [tradeLev, money]);
+  const positionResult = useMemo(() => {
+    if (!trade || !money) return null;
+    if (trade.instrumentType === 'future' && !(Number(trade.minStep) > 0 && Number(trade.minStepAmount) > 0)) return null;
+    const entry = Number(trade.entryPrice);
+    const rate = trade.commissionRate ?? commissionRateFor(userProfile?.brokerTariff || DEFAULT_TARIFF, trade.instrumentType || 'stock').rate;
+    const gross = moveRub(trade, entry, money.price, money.remainingVol);
+    const fees = (positionValueRub(trade, entry, money.remainingVol) + positionValueRub(trade, money.price, money.remainingVol)) * rate;
+    return money.realized + gross - fees;
+  }, [trade, money, userProfile?.brokerTariff]);
+  const capitalAtEntry = Number(trade?.depositSize);
+  const capitalReturn = positionResult != null && capitalAtEntry > 0 ? positionResult / capitalAtEntry * 100 : null;
+  const marginReturn = positionResult != null && tradeLev?.marginTotal > 0 ? positionResult / tradeLev.marginTotal * 100 : null;
 
   // Похожие исторические ситуации — та же когорта (число фиксаций профит-системы) и
   // направление, что у сделки сейчас. Датасет собран на дневном графике; если сама сделка
@@ -1204,7 +1214,7 @@ export default function Cockpit() {
                 <span>закрыто <b>{filterGroup.closed}</b></span>
                 {filterGroup.closed > 0 && (
                   <>
-                    <span>итог <b className={filterGroup.pnl >= 0 ? 'up' : 'down'}>{filterGroup.pnl >= 0 ? '+' : '−'}{fmtNum(Math.abs(filterGroup.pnl), 0)} ₽</b></span>
+                    <span>итог <b className={filterGroup.pnl >= 0 ? 'up' : 'down'}>{fmtRub(filterGroup.pnl)}</b></span>
                     <span>прибыльных <b>{Math.round(filterGroup.winrate)}%</b></span>
                     {filterGroup.avgHoldDays != null && <span>держит в среднем <b>{filterGroup.avgHoldDays < 1 ? `${Math.max(1, Math.round(filterGroup.avgHoldDays * 24))} ч` : `${fmtNum(filterGroup.avgHoldDays, 1)} дн`}</b></span>}
                   </>
@@ -1483,7 +1493,7 @@ export default function Cockpit() {
                     </span>
                   )}
                   {tradeLev.margin > 0 && money && (
-                    <span>Результат сейчас <b className={marginReturn >= 0 ? 'up' : 'down'}>{marginReturn >= 0 ? '+' : '−'}{ruNum(Math.abs(marginReturn), 2)} %</b> от ГО</span>
+                    <span>Результат сейчас <b className={marginReturn >= 0 ? 'up' : 'down'}>{fmtPct(marginReturn)}</b> от ГО</span>
                   )}
                 </div>
               )}
@@ -1505,6 +1515,7 @@ export default function Cockpit() {
                   <span className="ck-line-sub">
                     {fmtNum(trade.entryPrice)} → {fmtNum(money?.price)}
                     {money && money.realized !== 0 && <> · зафиксировано {fmtRub(money.realized)}</>}
+                    {capitalReturn != null && <> · {fmtPct(capitalReturn)} от капитала на входе (после комиссий)</>}
                   </span>
                 </button>
                 <button

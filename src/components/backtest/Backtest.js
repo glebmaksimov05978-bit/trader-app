@@ -668,7 +668,7 @@ export default function Backtest({ embedded = false }) {
                 ? <StatCard label="Итоговый депозит" value={`${formatNumber(equity.finalDepositRub, 0)} ₽`} tone={equity.totalReturnPct >= 0 ? 'green' : 'red'} />
                 : <StatCard label="Сделок" value={stats.total} />}
               <StatCard label="Винрейт" value={`${formatNumber(stats.winrate, 1)}%`} tone={stats.winrate >= 50 ? 'green' : 'red'} />
-              <StatCard label="Профит-фактор" value={stats.profitFactor === Infinity ? '∞' : formatNumber(stats.profitFactor, 2)} tone={stats.profitFactor >= 1 ? 'green' : 'red'} />
+              <StatCard label="Профит-фактор" value={stats.profitFactor === Infinity ? 'нет убытков' : formatNumber(stats.profitFactor, 2)} tone={stats.profitFactor >= 1 ? 'green' : 'red'} />
             </div>
           ) : result.trades?.length > 0 && realRiskEnabled ? (
             // Real bug, caught live: this used to show the SAME "стратегия не набрала
@@ -732,7 +732,7 @@ export default function Backtest({ embedded = false }) {
                       ? <StatCard label="Итоговый депозит" value={`${formatNumber(h.finalDepositRub, 0)} ₽`} tone={h.totalReturnPct >= 0 ? 'green' : 'red'} />
                       : <StatCard label="Сделок" value={h.stats.total} />}
                     <StatCard label="Винрейт" value={`${formatNumber(h.stats.winrate, 1)}%`} tone={h.stats.winrate >= 50 ? 'green' : 'red'} />
-                    <StatCard label="Профит-фактор" value={h.stats.profitFactor === Infinity ? '∞' : formatNumber(h.stats.profitFactor, 2)} tone={h.stats.profitFactor >= 1 ? 'green' : 'red'} />
+                    <StatCard label="Профит-фактор" value={h.stats.profitFactor === Infinity ? 'нет убытков' : formatNumber(h.stats.profitFactor, 2)} tone={h.stats.profitFactor >= 1 ? 'green' : 'red'} />
                   </div>
                 ) : (
                   <div className="card empty-state" style={{marginBottom:16}}>
